@@ -1,0 +1,105 @@
+# 折页开发文档
+
+[首页](../README.md) · [产品介绍](PRODUCT.md) · [使用指南](GUIDE.md) · [多平台计划](ROADMAP.md)
+
+本页描述 1.10 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
+
+## 获取和构建
+
+在 Apple 芯片 Mac 上准备 Apple Command Line Tools、Node.js 和 pnpm。本次验证所用工具为 Node.js 24.24.0、pnpm 11.25.0、Swift 6.4.4。编译器使用 Swift 5 语言模式，部署目标为 macOS 13。
+
+```sh
+git clone https://github.com/shentupenghui/folio.git
+cd folio
+xcrun --find swiftc
+node --version
+pnpm --version
+pnpm install --frozen-lockfile
+pnpm run check
+bash build.sh
+```
+
+[build.sh](../build.sh) 执行类型检查，调用 [bundle.mjs](../bundle.mjs) 将脚本、样式和资源复制至 `build/web/`，生成图标，编译 Swift 文件并以临时身份签名。默认产物为 `build/折页.app`。设置 `FOLIO_BUNDLE` 可更改输出路径。修改前端后单独执行 `pnpm run web` 只刷新 `build/web/`，再次构建才会更新应用包。
+
+**首次调试推荐使用隔离测试。** 正常运行 `open "build/折页.app"` 与安装版共用用户资料库。已在使用折页的开发者应先备份正式数据，避免两个进程同时写库。直接打开 `src/index.html` 无法提供原生文件、数据库和窗口接口。
+
+## 模块地图
+
+| 入口 | 负责范围 |
+| --- | --- |
+| [mac/main.swift](../mac/main.swift) | AppKit 生命周期、菜单、WKWebView、脚本消息分发、测试入口 |
+| [src/entry.ts](../src/entry.ts)、[src/main.ts](../src/main.ts) | 主窗口启动、工作区状态、导航、命令与保存队列 |
+| [src/model.ts](../src/model.ts)、[src/editor.ts](../src/editor.ts) | 文档类型、块 ID、增量数据包、Tiptap 编辑器 |
+| [src/blocks.ts](../src/blocks.ts)、[src/nodes.ts](../src/nodes.ts)、[src/cards.ts](../src/cards.ts) | 块操作、自定义节点和文档卡片 |
+| [src/planner.ts](../src/planner.ts)、[src/taskPicker.ts](../src/taskPicker.ts)、[src/calendar.ts](../src/calendar.ts) | 任务索引、重复任务、日期与提醒、每日笔记和日程视图 |
+| [src/remote.ts](../src/remote.ts)、[mac/Workspace.swift](../mac/Workspace.swift) | 快速记录、分屏与独立窗口，主窗口负责归并写入 |
+| [mac/Storage.swift](../mac/Storage.swift)、[mac/Library.swift](../mac/Library.swift) | 本机资源、SQLite 事务、检索、快照与版本 |
+| [mac/Portable.swift](../mac/Portable.swift)、[mac/FolderBackup.swift](../mac/FolderBackup.swift)、[mac/Vault.swift](../mac/Vault.swift) | 分文件资料夹、自动备份、备份格式及校验 |
+| [mac/Media.swift](../mac/Media.swift)、[mac/Research.swift](../mac/Research.swift)、[mac/Render.swift](../mac/Render.swift) | 附件、OCR、PDF、长图与分页输出 |
+| [mac/Extras.swift](../mac/Extras.swift) | 日程、通知、导入和其他系统能力 |
+
+## 跟踪一次编辑
+
+1. `entry.ts` 根据窗口类型加载主应用或辅助窗口。主窗口通过 `native('boot')` 读取本地数据。`parseSpace` 校验结构，只有需要初始化时才装入示例或迁移数据。
+2. 编辑器将更新后的文档树交给主窗口。`persist` 记录变更的文档 ID 或空间元数据，常规编辑合并约 240 毫秒内的变更。`flushNotes` 在写入期间保留后续修改，并在失败后重新排队。
+3. `model.ts` 的 `packet` 生成包含 `notes`、`erased` 和可选 `meta` 的数据包。每篇变动的文档包含标题等头信息、顶层块与检索文本。
+4. `src/ui.ts` 里的 `native` 通过 `window.webkit.messageHandlers.folio.postMessage` 发出请求。Swift 端处理 `save`，先提交本机 SQLite，再按需要更新分文件目录，将资料夹状态返回给界面。
+5. 本机提交成功但外部目录不可写时，用户看到「仅本机」。保留已写入的本机版本，检查外部目录及变动来源后再决定是否重试。
+
+## 持久化约定
+
+| 层次 | 数据和约束 |
+| --- | --- |
+| 编辑器 | `Note.id` 用于跨文档链接。内容块的 `attrs.bid` 用于定位和更新。移动时保留 ID，复制子树时重新分配 ID |
+| SQLite | `workspace` 存偏好和修订号，`documents` 存头信息，`blocks` 按文档、ID 和顺序分行，`versions` 保存单篇历史。事务通过修订号检查并发写入 |
+| 笔记文件夹 | 当前 `workspace.json` 的目录格式为 2。文档、回收站、文件夹、合集和媒体分别存储。目录格式与内存模型里的 `version` 分开演进 |
+| 备份 | 完整备份携带引用的媒体，单篇版本和本机快照有不同的恢复范围。参阅[数据和备份](GUIDE.md#数据和备份) |
+
+`Portable` 在更改文件前核对指纹，记录待写状态，安装新内容后更新索引，再移除不再引用的 JSON。读取其他机器传来的目录时先验证结构和引用。请勿同步运行中的 SQLite 或手工编辑带校验的笔记文件。
+
+## 修改示例
+
+**增加任务属性**　从 `planner.ts` 的 `Plan` 及 `taskItem` 扩展入手，明确没有该属性的旧任务如何显示。更新选择器、任务行和日历，对照 `successor` 检查重复任务的继承规则。在测试里覆盖创建、取消、确认、完成与重启。日期键使用当地日历日，测试月末、闰日及跨天事件。
+
+**增加系统能力**　在调用侧为消息定义清晰的输入、输出和失败行为。分发入口为 `mac/main.swift`，相关实现放在对应 Swift 模块中。先验证来源、参数与文件范围，再调用系统 API。对需要授权的操作提供拒绝和取消分支，为 `--self-test` 提供模拟数据。
+
+**改动资料库**　先构造旧格式和异常输入，验证旧版读取、写入中断、外部修改和恢复路径。旧版本数据无法无损读取时保留原文件并反馈。变更依赖时同步更新 `package.json` 和锁文件。
+
+## 运行测试
+
+从仓库根目录执行。先完成构建。图形界面测试需要已登录的 macOS 桌面会话。Swift 存储测试会创建临时资料库。
+
+```sh
+./build/折页.app/Contents/MacOS/Folio --self-test
+
+export CLANG_MODULE_CACHE_PATH="$PWD/build/ModuleCache"
+swiftc -swift-version 5 mac/Vault.swift mac/Portable.swift mac/Storage.swift mac/Library.swift mac/FolderBackup.swift tests/Database.swift -o build/db-test
+./build/db-test
+
+swiftc -swift-version 5 mac/Vault.swift mac/Portable.swift mac/Storage.swift mac/Library.swift mac/FolderBackup.swift tests/FolderTests.swift -o build/folder-test
+./build/folder-test
+```
+
+| 用例 | 检查内容 |
+| --- | --- |
+| [smoke.js](../tests/smoke.js) | 使用临时数据和真实 WebKit 消息桥测试编辑、任务、日历、导出、窗口、备份和重载。成功时包含 `PASS reload from disk` |
+| [Database.swift](../tests/Database.swift) | 迁移、事务回滚、并发写入、版本、检索和媒体恢复 |
+| [FolderTests.swift](../tests/FolderTests.swift) | 单篇写入、回收站、资料夹切换、外部冲突、迁移和中断恢复 |
+
+### 任务和日历性能测试
+
+```sh
+node tests/benchmark.mjs
+./build/PlannerBench.app/Contents/MacOS/Folio --self-test --measure-frames
+```
+
+脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`frames` 为动画回调间隔。详见[性能报告](../Planner-1.10.md)。
+
+## 打包检查
+
+```sh
+codesign --verify --deep --strict --verbose=1 "build/折页.app"
+ditto -c -k --keepParent "build/折页.app" "build/Folio-Mac-$(uname -m).zip"
+```
+
+发布前核对 `package.json`、`mac/Info.plist` 和首页中的版本信息。生成的第三方依赖说明随应用保存在 `Contents/Resources/ThirdPartyNotices.txt`。本地构建没有开发者签名与公证。仓库中只保存必要的源码、示例资源和审核过的文档截图，排除构建物、个人资料库及签名文件。
