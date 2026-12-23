@@ -153,7 +153,7 @@ export async function bulkImport(d:Desk,input?:FileDoc[]){
     return {f,n,full,body:f.text.replace(/^\uFEFF/,'').slice(heading?.[0].length||0)}
   })
   const links:{key:string,target?:string,raw:string}[]=[]
-  const parse=new Editor({element:null,extensions:[StarterKit,TaskList,TaskItem,TableKit,picture,Markdown]})
+  const parse=new Editor({element:null,extensions:[StarterKit,TaskList,TaskItem.configure({nested:true}),TableKit,picture,Markdown]})
   try{
     for(const it of entries){
       const source=it.body.replace(/(!?)\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,(_,b,a,l)=>b+'['+(l||a)+']('+a+')').replace(/(!?\[[^\]]*\])\(([^)\n]+)\)/g,(all,label,href)=>{

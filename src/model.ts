@@ -20,6 +20,7 @@ export interface Note {
   style?:Design
   tags?:string[]
   inbox?:boolean
+  taskInbox?:boolean
   star?:boolean
   deleted?:number
 }
@@ -28,6 +29,7 @@ export type Workspace = {
   version:1, notes:Note[], folders:Folder[], last:string, name:string,
   theme:'light'|'dark'|'auto', font:'sans'|'serif', wide:boolean,
   sidebar:boolean, size:number
+  taskInboxOrder?:string[]
   collections?:import('./collections').Collection[]
   tabs?:string[],split?:string,filters?:{id:string,name:string,query:string}[]
   templates?:Template[], styles?:{id:string,name:string,style:Design}[]
@@ -108,6 +110,7 @@ export function parseSpace(raw:string):Workspace {
     || !w.notes.every(n=>idOK(n.id)&&typeof n.title==='string'&&n.body?.type==='doc'&&Array.isArray(n.body.content)&&Number.isFinite(n.modified))
     || !w.folders.every(f=>idOK(f.id)&&typeof f.name==='string'&&(!f.parent||idOK(f.parent)))
     || !w.notes.every(n=>!n.tags||(Array.isArray(n.tags)&&n.tags.every(t=>typeof t==='string')))
+    || (w.taskInboxOrder!==undefined&&(!Array.isArray(w.taskInboxOrder)||!w.taskInboxOrder.every(k=>typeof k==='string')))
     || (w.tabs!==undefined&&(!Array.isArray(w.tabs)||!w.tabs.every(idOK)))
     || (w.split!==undefined&&!idOK(w.split))
     || (w.collections!==undefined&&(!Array.isArray(w.collections)||!w.collections.every(c=>idOK(c.id)&&typeof c.name==='string'&&Array.isArray(c.columns)&&Array.isArray(c.entries)&&c.entries.every(e=>idOK(e.doc)&&e.fields&&typeof e.fields==='object')&&c.columns.every(f=>idOK(f.id)&&['text','date','number','url','check','select'].includes(f.type)&&Array.isArray(f.choices)))))

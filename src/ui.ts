@@ -4,8 +4,14 @@ export type Icon=keyof typeof icons
 export const $=<T extends HTMLElement=HTMLElement>(s:string,root:ParentNode=document)=>root.querySelector<T>(s)!
 export const $$=(s:string,root:ParentNode=document)=>Array.from(root.querySelectorAll<HTMLElement>(s))
 export function esc(s:unknown){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")}
+const iconCache=new Map<string,string>()
 export function i(key:Icon, size=18,weight=1.8){
-  return `<svg class="i" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" stroke="currentColor" stroke-width="${weight}" stroke-linecap="round" stroke-linejoin="round" fill="none">${icons[key].map(([tag,a])=>`<${tag} ${Object.entries(a).map(([k,v])=>k+'="'+v+'"').join(' ')}/ >`.replace('/ >','/>')).join('')}</svg>`
+  const name=key+':'+size+':'+weight
+  const hit=iconCache.get(name)
+  if(hit)return hit
+  const svg=`<svg class="i" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" stroke="currentColor" stroke-width="${weight}" stroke-linecap="round" stroke-linejoin="round" fill="none">${icons[key].map(([tag,a])=>`<${tag} ${Object.entries(a).map(([k,v])=>k+'="'+v+'"').join(' ')}/ >`.replace('/ >','/>')).join('')}</svg>`
+  iconCache.set(name,svg)
+  return svg
 }
 export const btn=(icon:Icon,cmd:string,label:string,size=18,cls='')=>`<button type="button" class="ib ${cls}" data-cmd="${cmd}" title="${esc(label)}" aria-label="${esc(label)}">${i(icon,size)}</button>`
 export const emoji=(s?:string,size=17)=>s?`<span class="emoji" style="font-size:${size}px">${esc(s)}</span>`:i('FileText',size)
@@ -47,14 +53,27 @@ export function menu(anchor:Anchor,items:Item[],right=false){
     if(b){closePop();items[Number(b.dataset.item)]?.[2]()}
   }
 }
-export function dismiss(){layer.hidden=true;layer.innerHTML='';layer.onclick=null;layer.onkeydown=null}
-export function modal(html:string,css=''){
+export function dismiss(){
+  layer.lastElementChild?.dispatchEvent(new Event('dialogclose'))
+  layer.lastElementChild?.remove()
+  if(layer.lastElementChild){
+    const previous=layer.lastElementChild as HTMLElement
+    previous.hidden=false
+    previous.querySelector<HTMLElement>('[data-resume]')?.focus()
+    return
+  }
+  layer.hidden=true;layer.onclick=null;layer.onkeydown=null
+}
+export function closeDialogs(){while(layer.lastElementChild)dismiss()}
+export function modal(html:string,css='',nested=false){
   closePop()
   $('#tools').hidden=true
+  if(!nested)closeDialogs()
+  else if(layer.lastElementChild)(layer.lastElementChild as HTMLElement).hidden=true
   layer.hidden=false
-  layer.innerHTML=`<div class="dialog ${css}" role="dialog" aria-modal="true">${html}</div>`
+  layer.insertAdjacentHTML('beforeend',`<div class="dialog ${css}" role="dialog" aria-modal="true">${html}</div>`)
   layer.onclick=e=>{if(e.target===layer)dismiss()}
-  return $('.dialog',layer)
+  return layer.lastElementChild as HTMLElement
 }
 export function ask(title:string,value:string,done:(s:string)=>void,placeholder='输入名称',label='确定'){
   const el=modal(`<form><h2>${esc(title)}</h2><input class="field" maxlength="300" placeholder="${esc(placeholder)}" value="${esc(value)}"><footer><button type="button" data-cmd="cancel">取消</button><button class="primary">${label}</button></footer></form>`,'small')

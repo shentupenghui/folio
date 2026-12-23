@@ -29,15 +29,18 @@ final class HotKey {
     var fire:(()->Void)?
     static let keys:[String:(Int,Int)]=[
         "⌥⌘N":(kVK_ANSI_N,optionKey|cmdKey),"⇧⌘空格":(kVK_Space,shiftKey|cmdKey),
-        "⌃⌥N":(kVK_ANSI_N,controlKey|optionKey),"⌥⌘J":(kVK_ANSI_J,optionKey|cmdKey)]
-    init(){
+        "⌃⌥N":(kVK_ANSI_N,controlKey|optionKey),"⌥⌘J":(kVK_ANSI_J,optionKey|cmdKey),"⌃⌥J":(kVK_ANSI_J,controlKey|optionKey),"⇧⌥⌘J":(kVK_ANSI_J,shiftKey|optionKey|cmdKey)]
+    let signature:OSType
+    init(signature:OSType=0x464F4C49){
+        self.signature=signature
         var event=EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(),{_,event,ptr in
             guard let ptr=ptr,let event=event else{return OSStatus(eventNotHandledErr)}
             var identifier=EventHotKeyID()
             GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&identifier)
-            guard identifier.signature==0x464F4C49 else{return OSStatus(eventNotHandledErr)}
-            Unmanaged<HotKey>.fromOpaque(ptr).takeUnretainedValue().fire?()
+            let owner=Unmanaged<HotKey>.fromOpaque(ptr).takeUnretainedValue()
+            guard identifier.signature==owner.signature else{return OSStatus(eventNotHandledErr)}
+            owner.fire?()
             return noErr
         },1,&event,Unmanaged.passUnretained(self).toOpaque(),&handler)
     }
@@ -45,7 +48,7 @@ final class HotKey {
         if key=="关闭" {if let ref=ref{UnregisterEventHotKey(ref)};ref=nil;return}
         guard let (code,mods)=Self.keys[key] else{throw StorageError("请选择快捷键。")}
         var next:EventHotKeyRef?
-        let result=RegisterEventHotKey(UInt32(code),UInt32(mods),EventHotKeyID(signature:0x464F4C49,id:UInt32(code)),GetApplicationEventTarget(),0,&next)
+        let result=RegisterEventHotKey(UInt32(code),UInt32(mods),EventHotKeyID(signature:signature,id:UInt32(code)),GetApplicationEventTarget(),0,&next)
         guard result==noErr else{throw StorageError("快捷键被占用，请在设置中换一组。")}
         if let ref=ref{UnregisterEventHotKey(ref)}
         ref=next
@@ -55,17 +58,24 @@ final class HotKey {
 
 extension FolioApp {
     var split:Pane? {panes.first{$0.kind=="split"}}
-    var quick:Pane? {panes.first{$0.kind=="quick"}}
+    var quick:Pane? {panes.first{$0.kind=="quick" && $0.id==""}}
     func installCapture(){
         guard !testing else{return}
         let hot=HotKey()
         hot.fire={ [weak self] in self?.toggleQuick() }
         hotkey=hot
         do {try hot.bind(hotkeyName)}catch{hotkeyName="关闭"}
+        let tasks=HotKey(signature:0x4654534B)
+        tasks.fire={ [weak self] in self?.toggleQuick(task:true) }
+        taskHotkey=tasks
+        do{try tasks.bind(taskHotkeyName)}catch{
+            if taskHotkeyName=="⌥⌘J", (try? tasks.bind("⌃⌥J")) != nil {taskHotkeyName="⌃⌥J"}
+            else{taskHotkeyName="关闭"}
+        }
         let status=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
         status.button?.image=NSImage(systemSymbolName:"square.and.pencil",accessibilityDescription:"折页")
         let menu=NSMenu()
-        for (name,key) in [("快速记录","quick"),("打开折页","show"),("收件箱","inbox"),("设置…","settings")] {
+        for (name,key) in [("快速记录","quick"),("新建任务","quickTask"),("打开折页","show"),("收件箱","inbox"),("设置…","settings")] {
             let item=menu.addItem(withTitle:name,action:#selector(trayAction(_:)),keyEquivalent:"")
             item.target=self;item.representedObject=key
         }
@@ -75,7 +85,7 @@ extension FolioApp {
     }
     @objc func trayAction(_ sender:NSMenuItem){
         guard let key=sender.representedObject as? String else{return}
-        if key=="quick"{toggleQuick();return}
+        if key=="quick" || key=="quickTask"{toggleQuick(task:key=="quickTask");return}
         showMain()
         if key != "show"{web.evaluateJavaScript("window.doCommand?.('\(key)')")}
     }
@@ -84,14 +94,15 @@ extension FolioApp {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
     }
-    func toggleQuick(){
+    func toggleQuick(task:Bool=false){
         guard ready else{return}
-        if let pane=quick,let panel=pane.host {
+        let id=task ? "task":""
+        if let pane=panes.first(where:{$0.kind=="quick" && $0.id==id}),let panel=pane.host {
             if panel.isVisible && panel.isKeyWindow{panel.orderOut(nil);return}
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(pane.view)
             pane.view.evaluateJavaScript("window.activateCapture?.()")
-        }else{openPane("quick",id:"")}
+        }else{openPane("quick",id:id)}
     }
     func layoutSplit(){
         guard let web=web,let area=window?.contentView?.bounds else{return}
@@ -185,6 +196,12 @@ extension FolioApp {
         let pane=panes.first{$0.view===source}
         switch action {
         case "quick":toggleQuick()
+        case "quickTask":toggleQuick(task:true)
+        case "taskHotkey":
+            if !raw.isEmpty && raw != taskHotkeyName && !testing{
+                try taskHotkey?.bind(raw);taskHotkeyName=raw;UserDefaults.standard.set(raw,forKey:"taskHotkey")
+            }
+            reply(taskHotkeyName,nil);return
         case "hotkey":
             if !raw.isEmpty && raw != hotkeyName && !testing{
                 try hotkey?.bind(raw);hotkeyName=raw;UserDefaults.standard.set(raw,forKey:"hotkey")

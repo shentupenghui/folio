@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [产品介绍](PRODUCT.md) · [使用指南](GUIDE.md) · [多平台计划](ROADMAP.md)
 
-本页描述 1.10 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
+本页描述 1.11 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
 
 ## 获取和构建
 
@@ -31,7 +31,9 @@ bash build.sh
 | [src/entry.ts](../src/entry.ts)、[src/main.ts](../src/main.ts) | 主窗口启动、工作区状态、导航、命令与保存队列 |
 | [src/model.ts](../src/model.ts)、[src/editor.ts](../src/editor.ts) | 文档类型、块 ID、增量数据包、Tiptap 编辑器 |
 | [src/blocks.ts](../src/blocks.ts)、[src/nodes.ts](../src/nodes.ts)、[src/cards.ts](../src/cards.ts) | 块操作、自定义节点和文档卡片 |
-| [src/planner.ts](../src/planner.ts)、[src/taskPicker.ts](../src/taskPicker.ts)、[src/calendar.ts](../src/calendar.ts) | 任务索引、重复任务、日期与提醒、每日笔记和日程视图 |
+| [src/taskTree.ts](../src/taskTree.ts)、[src/tasksPanel.ts](../src/tasksPanel.ts) | 任务树索引、筛选、排序、拖放、选区及分批渲染 |
+| [src/taskDetail.ts](../src/taskDetail.ts)、[src/taskActions.ts](../src/taskActions.ts) | 富文本标题与备注、附件、详情草稿、批量改期、提醒事项导入 |
+| [src/planner.ts](../src/planner.ts)、[src/taskPicker.ts](../src/taskPicker.ts)、[src/calendar.ts](../src/calendar.ts) | 重复任务、日期与提醒、每日笔记和日程视图 |
 | [src/remote.ts](../src/remote.ts)、[mac/Workspace.swift](../mac/Workspace.swift) | 快速记录、分屏与独立窗口，主窗口负责归并写入 |
 | [mac/Storage.swift](../mac/Storage.swift)、[mac/Library.swift](../mac/Library.swift) | 本机资源、SQLite 事务、检索、快照与版本 |
 | [mac/Portable.swift](../mac/Portable.swift)、[mac/FolderBackup.swift](../mac/FolderBackup.swift)、[mac/Vault.swift](../mac/Vault.swift) | 分文件资料夹、自动备份、备份格式及校验 |
@@ -59,7 +61,11 @@ bash build.sh
 
 ## 修改示例
 
-**增加任务属性**　从 `planner.ts` 的 `Plan` 及 `taskItem` 扩展入手，明确没有该属性的旧任务如何显示。更新选择器、任务行和日历，对照 `successor` 检查重复任务的继承规则。在测试里覆盖创建、取消、确认、完成与重启。日期键使用当地日历日，测试月末、闰日及跨天事件。
+**增加任务属性**　从 `taskTree.ts` 的 `Plan`、`TaskMeta` 及 `planner.ts` 的 `taskItem` 扩展入手，明确没有该属性的旧任务如何显示。更新选择器、任务行和日历，对照 `successor` 检查重复任务的继承规则。在测试里覆盖创建、取消、确认、完成与重启。日期键使用当地日历日，测试月末、闰日及跨天事件。
+
+**维护任务树**　正文中的 `taskList → taskItem` 是唯一任务数据。标题为首段，详情备注使用紧随其后的段落，其余块（含嵌套列表和附件）原样保留。`attrs.todo` 保存标签、置顶状态和导入标识，`attrs.plan` 独立保存日期与重复规则。`taskIndex` 只在内存中关联父项、列表与容器，绝不序列化这些反向引用。`Note.taskInbox` 区分独立待办，`Workspace.taskInboxOrder` 仅用于收件箱跨文档排序。老文档缺省这些字段时仍可打开。任务页首批最多 24 行，滚动继续追加。多选覆盖筛选中尚未挂载的行。
+
+**原生入口**　`mac/Workspace.swift` 使用不同的 Carbon 签名区分两个快捷键。`QuickDraft.json` 和 `TaskDraft.json` 分开保存。主窗口主动请求 `reminders` 消息时才经 `mac/Extras.swift` 请求 EventKit 权限并读取未完成事项。测试构建运行 `--self-test` 时使用合成提醒，不申请权限。
 
 **增加系统能力**　在调用侧为消息定义清晰的输入、输出和失败行为。分发入口为 `mac/main.swift`，相关实现放在对应 Swift 模块中。先验证来源、参数与文件范围，再调用系统 API。对需要授权的操作提供拒绝和取消分支，为 `--self-test` 提供模拟数据。
 
@@ -93,7 +99,7 @@ node tests/benchmark.mjs
 ./build/PlannerBench.app/Contents/MacOS/Folio --self-test --measure-frames
 ```
 
-脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`frames` 为动画回调间隔。详见[性能报告](../Planner-1.10.md)。
+脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`frames` 为动画回调间隔。详见[1.11 验证记录](TASKS-1.11.md)和[1.10 性能报告](../Planner-1.10.md)。
 
 ## 打包检查
 

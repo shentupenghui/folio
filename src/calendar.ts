@@ -1,6 +1,7 @@
 import type {Desk} from './main'
 import {$,$$,ask,esc,i,native,type Icon} from './ui'
 import {dayKey,doc,fresh,identify,nameOf,p,textOf,type Note} from './model'
+import {trail,progress} from './taskTree'
 import {countTasks,info,label,planEditor,toggle,type Task} from './planner'
 
 type Meeting={id:string,title:string,start:number,end:number,place:string,allDay:boolean}
@@ -260,7 +261,7 @@ export function showCalendar(d:Desk){
     const text=label(t.block),suffix=plan.due===selected?'截止 · ':''
     return `<div class="calendar-task ${done?'done':''}">
       <input type="checkbox" data-check="${j}" aria-label="${esc(text)}" ${done?'checked':''}>
-      <button class="task-source" data-cmd="locate" data-id="${t.n.id}" data-bid="${esc(t.block.attrs?.bid)}"><b>${esc(text)}</b><small class="cut">${suffix}${esc(nameOf(t.n))}</small></button>
+      <button class="task-source" data-cmd="locate" data-id="${t.n.id}" data-bid="${esc(t.block.attrs?.bid)}"><b>${esc(text)}</b><small class="cut">${suffix}${esc([nameOf(t.n),trail(t),progress(t)].filter(Boolean).join(" › "))}</small></button>
       <button class="ib" data-arrange="${j}" title="调整日期与提醒" aria-label="调整日期与提醒">${i('CalendarDays',16)}</button>
     </div>`
   }

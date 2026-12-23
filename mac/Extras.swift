@@ -227,3 +227,45 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
         }
     }
 }
+
+extension Extras {
+    // User-initiated import only. Keep due-day components for all-day items
+    // and never create, complete or delete an EKReminder.
+    func readReminders(_ reply:@escaping Response){
+        if testing {
+            let samples:[Fields]=[
+                ["id":"sample.apple.1","title":"领取装裱好的画","notes":"带上取件单","list":"生活","due":"2030-03-01","time":"16:30"],
+                ["id":"sample.apple.2","title":"复核里程碑","notes":"","list":"工作","due":"","time":""]
+            ]
+            reply(samples,nil);return
+        }
+        let fetch:(Bool,Error?)->Void={ [self] allowed,error in
+            DispatchQueue.main.async { [self] in
+                guard allowed else{reply(nil,error?.localizedDescription ?? "提醒事项访问未获允许");return}
+                let predicate=calendar.predicateForIncompleteReminders(withDueDateStarting:nil,ending:nil,calendars:nil)
+                calendar.fetchReminders(matching:predicate){ values in
+                    DispatchQueue.main.async {
+                        guard let values=values else{reply(nil,"暂时无法读取提醒事项");return}
+                        let rows=values.filter{!$0.isCompleted}.map{ r -> Fields in
+                            var day="",time=""
+                            if let c=r.dueDateComponents,let y=c.year,let m=c.month,let d=c.day {
+                                if c.hour != nil,let date=c.date {
+                                    let local=Calendar(identifier:.gregorian).dateComponents(in:.current,from:date)
+                                    day=String(format:"%04d-%02d-%02d",local.year ?? y,local.month ?? m,local.day ?? d)
+                                    time=String(format:"%02d:%02d",local.hour ?? 0,local.minute ?? 0)
+                                }else{
+                                    day=String(format:"%04d-%02d-%02d",y,m,d)
+                                    if let hour=c.hour{time=String(format:"%02d:%02d",hour,c.minute ?? 0)}
+                                }
+                            }
+                            return ["id":r.calendarItemIdentifier,"title":r.title ?? "未命名提醒","list":r.calendar.title,"notes":r.notes ?? "","due":day,"time":time]
+                        }
+                        reply(rows,nil)
+                    }
+                }
+            }
+        }
+        if #available(macOS 14.0,*){calendar.requestFullAccessToReminders(completion:fetch)}
+        else{calendar.requestAccess(to:.reminder,completion:fetch)}
+    }
+}

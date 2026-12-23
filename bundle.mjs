@@ -18,5 +18,5 @@ for (const path of Object.keys(result.metafile.inputs)) {
   if(license)notices.set(name, name+" "+version+"\n"+readFileSync(dir+"/"+license,"utf8"))
 }
 writeFileSync("build/ThirdPartyNotices.txt",[...notices.values()].join("\n\n"))
-for (const file of ["src/index.html", "src/style.css", "src/studio.css","src/workspace.css","src/plus.css","src/taskPicker.css","src/planning.css", "assets/kyoto.png", "assets/brand.svg"])
+for (const file of ["src/index.html", "src/style.css", "src/studio.css","src/workspace.css","src/plus.css","src/taskPicker.css","src/planning.css", "src/tasks.css", "assets/kyoto.png", "assets/brand.svg"])
   copyFileSync(file, outdir + "/" + file.split("/").pop())

@@ -27,6 +27,8 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
     var previews=[NSWindow]()
     var ratio:CGFloat=0.53
     let separator=Divider()
+    var taskHotkey:HotKey?
+    var taskHotkeyName=UserDefaults.standard.string(forKey:"taskHotkey") ?? "⌥⌘J"
     var hotkey:HotKey?
     var hotkeyName=UserDefaults.standard.string(forKey:"hotkey") ?? "⌥⌘N"
     var tray:NSStatusItem?
@@ -133,7 +135,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
 
     @objc func forward(_ item:NSMenuItem) {
         if let command = item.representedObject as? String {
-            if command=="quick"{toggleQuick();return}
+            if command=="quick" || command=="quickTask"{toggleQuick(task:command=="quickTask");return}
             if let pane=panes.first(where:{($0.host != nil && $0.host===NSApp.keyWindow) || ($0.kind=="split" && window.isKeyWindow && (window.firstResponder as? NSView)?.isDescendant(of:$0.view)==true)}){
                 if command=="closeTab"{closePane(pane);return}
                 if ["bold","italic","underline","link","find","save","search","undo","redo","attach","web","blocklink"].contains(command) {
@@ -168,6 +170,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         let file = menu("文件")
         add(file,"新建文档","n","new")
         add(file,"快速记录…","","quick")
+        add(file,"快速新建任务…","j","quickTask")
         add(file,"新建标签页","t","newTab")
         add(file,"在独立窗口中打开","","detach")
         add(file,"切换分屏","","split")
@@ -224,8 +227,8 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
             switch action {
             case "flushPanes":flushPanes{reply($0,nil)}
             case "getDraft","saveDraft":
-                guard source===quick?.view else {throw StorageError("请在快速记录中操作。")}
-                let file=store.root.appendingPathComponent("QuickDraft.json")
+                guard let capture=panes.first(where:{$0.kind=="quick" && $0.view===source}) else {throw StorageError("请在快速记录中操作。")}
+                let file=store.root.appendingPathComponent(capture.id=="task" ? "TaskDraft.json":"QuickDraft.json")
                 if action=="getDraft" {
                     reply(FileManager.default.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8):"",nil)
                 }else{
@@ -241,7 +244,10 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
             case "crop":
                 guard let box=obj["rect"] as? [Double], box.count==4 else{throw StorageError("请拖动选择裁剪区域。")}
                 reply(try crop(raw,box),nil)
-            case "quick","hotkey","pane","closePane","owner","announce","showMain","pin","paneTitle","hasPanes":
+            case "reminders":
+                guard source===web else {throw StorageError("请在主窗口导入提醒事项。")}
+                extra.readReminders(reply)
+            case "quick","hotkey","quickTask","taskHotkey","pane","closePane","owner","announce","showMain","pin","paneTitle","hasPanes":
                 try route(action,raw:raw,obj:obj,source:source,reply:reply)
             case "addFile","preview","saveFile","ocr","linkTitle":
                 try handleMedia(action,raw,obj["name"] as? String ?? "附件",source.window ?? window,reply:reply)
@@ -369,10 +375,18 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
 
             case "testPane" where testing:
                 let kind = raw.components(separatedBy:"-")[0]
-                guard let pane=panes.first(where:{$0.kind==kind}) else {reply(false,nil);return}
+                guard let pane=panes.first(where:{kind=="task" ? ($0.kind=="quick" && $0.id=="task"):($0.kind==kind && (kind != "quick" || $0.id.isEmpty))}) else {reply(false,nil);return}
                 if raw.hasSuffix("-close"){closePane(pane);reply(true,nil);return}
                 let script:String
-                if raw=="quick-draft" {
+                if raw=="task"{
+                    script="""
+                    if(!window.activateCapture || !document.querySelector('#capture .switch')?.hidden)return false
+                    const field=document.querySelector('#draft')
+                    field.value='预约周五的用户访谈'
+                    field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
+                    return true
+                    """
+                }else if raw=="quick-draft" {
                     script="""
                     const field=document.querySelector('#draft')
                     if(!field || !window.flushPane)return false
@@ -412,7 +426,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                     case .failure(let error):reply(nil,error.localizedDescription)
                     }
                 }
-            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted"].contains(raw):
+            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted","taskDetail","taskTree","taskBatch","taskImport"].contains(raw):
                 let target=raw=="quick" ? quick?.view:raw=="split" ? split?.view:web
                 guard let target=target else {reply(false,nil);return}
                 target.takeSnapshot(with:nil){ image,_ in

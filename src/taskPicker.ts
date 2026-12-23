@@ -24,7 +24,7 @@ function dateControl(field:Field){
   </div>`
 }
 
-export function openTaskPicker(title:string,original:Plan,plans:Record<string,string>,update:(plan:Plan)=>void){
+export function openTaskPicker(title:string,original:Plan,plans:Record<string,string>,update:(plan:Plan)=>void,nested=false){
   let draft={...original}
   let field:Field=original.due&&!original.day?'due':'day'
   let cursor=draft[field]||dayKey()
@@ -53,7 +53,7 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
       </label>
     </div>
     <div class="pick-warning" role="alert"></div>
-    <div class="pick-actions"><button class="reset">清除安排</button><button class="primary">完成</button></div>`,'planbox')
+    <div class="pick-actions"><button class="reset">清除安排</button><button class="primary">完成</button></div>`,'planbox',nested)
   el.setAttribute('aria-labelledby','pick-title')
   const grid=$('.pick-grid',el),month=$('.pick-month',el),warning=$(':scope > .pick-warning',el)
   const repeat=$<HTMLSelectElement>('#repeat',el),done=$<HTMLButtonElement>('.primary',el)

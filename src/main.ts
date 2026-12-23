@@ -1,13 +1,14 @@
-import { $, $$, i, esc, btn, emoji, menu, pop, ask, dismiss, closePop, confirmAction, native, toast, fail, modal, type Anchor,type Item, type Icon } from './ui'
+import { $, $$, i, esc, btn, emoji, menu, pop, ask, dismiss, closeDialogs, closePop, confirmAction, native, toast, fail, modal, type Anchor,type Item, type Icon } from './ui'
 import {parseSpace,sample,fresh,nameOf,textOf,visit,dayKey,count,doc,p,packet,identify,type Workspace,type Note,type Folder} from './model'
 import {createEditor,pickImage} from './editor'
-import type {JSONContent} from '@tiptap/core'
+import {taskIndex} from './taskTree'
 import {versions} from './versions'
 import {design,applyDesign,templates,saveTemplate} from './design'
 import {branches,folderChain,folderPath,tagEditor,tags,matchesTag,getBlock} from './knowledge'
 import {assets} from './media'
 import {compose} from './remote'
-import {dayTasks,leaveTaskView,scheduleAlerts,taskView} from './planner'
+import {dayTasks,scheduleAlerts} from './planner'
+import {leaveTaskView,taskView} from './tasksPanel'
 import {showCalendar,selectDate} from './calendar'
 import {bulkImport,chooseFolder,backups,backupLabel,type FolderStatus} from './library'
 import {graph} from './insights'
@@ -32,13 +33,7 @@ function elapsed(time:number){
   if(d<86400_000)return Math.floor(d/3600000)+' 小时前'
   return dateString(time)
 }
-type Task={n:Note,block:JSONContent}
-function tasks(notes=live()){
-  const arr:Task[]=[]
-  for(const n of notes) visit(n.body,b=>{if(b.type==='taskItem')arr.push({n,block:b})})
-  return arr
-}
-
+const tasks=(notes=live())=>taskIndex(notes)
 let dirty=0,saved=0,wait=0,writing:Promise<boolean>|undefined,problem=''
 let portable:FolderStatus|undefined
 function folderStatus(state:FolderStatus){
@@ -126,7 +121,7 @@ function sidebar(){
       </nav>
       <div class="caption">文件夹${btn('Plus','folder','新建文件夹  ⇧⌘N',16)}</div>
       ${branches(db,sideNote)}
-      ${notes.filter(n=>!n.folder&&!n.inbox&&!n.date&&!get(n.parent||'')).map(sideNote).join('')}
+      ${notes.filter(n=>!n.folder&&!n.inbox&&!n.taskInbox&&!n.date&&!get(n.parent||'')).map(sideNote).join('')}
     </div><div class="bottom">${nav('trash','Trash2','最近删除')}${btn('Settings','settings',portable?.problem||'设置  ⌘,',18,portable?.problem?'red':'')}</div>`
   $('.navscroll',side).scrollTop=top
   dragZones()
@@ -244,7 +239,7 @@ function setMode(value:string){
 function render(){
   leaveTaskView()
   editor?.dispose();editor=undefined
-  closePop();dismiss()
+  closePop();closeDialogs()
   scroll.scrollTop=0;findBox.hidden=true
   const n=current()
   if(!n)outline.hidden=true
@@ -290,7 +285,7 @@ function remove(n:Note){
   toast('已移到最近删除，可在侧边栏恢复')
 }
 function move(n:Note,id:string){
-  n.folder=id;n.parent=undefined;n.inbox=false
+  n.folder=id;n.parent=undefined;n.inbox=false;delete n.taskInbox
   folderChain(db,id).forEach(f=>f.closed=false)
   const f=folder(id)
   if(f)f.closed=false
@@ -305,7 +300,7 @@ function noteMenu(n:Note,anchor:Anchor,right=false){
       ['Tags','编辑标签',()=>editTags(n)]
     ] as Item[]:[]),
     ['FolderInput','移到文件夹',()=>menu(anchor,[...db.folders.map(f=>['Folder',folderPath(db,f.id),()=>move(n,f.id),n.folder===f.id?'✓':''] as Item),null,['Files','移到我的空间',()=>move(n,'')]],right)],
-    ['Inbox',n.inbox?'移出收件箱':'移至收件箱',()=>{n.inbox=!n.inbox;if(n.inbox){n.parent=undefined;n.folder=''}persist(n,false);render()}],
+    ['Inbox',n.inbox?'移出收件箱':'移至收件箱',()=>{delete n.taskInbox;n.inbox=!n.inbox;if(n.inbox){n.parent=undefined;n.folder=''}persist(n,false);render()}],
     ['Copy','创建副本',()=>create(n.folder,{...structuredClone(n),id:crypto.randomUUID(),title:nameOf(n)+' 副本',star:false,date:undefined,meeting:undefined,parent:undefined})],
     null
   ]
@@ -360,6 +355,7 @@ function command(key:string,el?:HTMLElement):unknown{
 
     case 'clip':return clip(desk)
     case 'sets':return go('sets')
+    case 'quickTask':return native('quickTask')
     case 'quick':return native('quick')
     case 'inbox':return go('inbox')
     case 'split':return db.split?native('closePane'):search(other=>pane(other.id,'split'),'选择在右侧打开的文档')
@@ -400,7 +396,7 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'noteMenu':return target&&noteMenu(target,el!,!side.contains(el!))
     case 'nav':if(id==='days'&&n?.date)selectDate(n.date);return go(id)
     case 'go':return go(id)
-    case 'pending':case 'completed':case 'todayTasks':case 'laterTasks':case 'lateTasks':return taskView(desk,key)
+    case 'taskInbox':case 'pending':case 'completed':case 'todayTasks':case 'laterTasks':case 'lateTasks':return taskView(desk,key)
     case 'today':return daily()
     case 'restoreNote':
       if(target){delete target.deleted;persist(target,false);go(target.id);toast('文档已恢复')}return
@@ -656,6 +652,7 @@ function settings(){
       ${choices('页面宽度','wide',['false','true'],['标准','宽版'])}
     </section>
     <section class="pref-group">
+      <label class="pref-row">新建任务快捷键<select id="taskKey" disabled>${['⌥⌘J','⌃⌥J','⇧⌥⌘J','关闭'].map(k=>`<option>${k}</option>`).join('')}</select></label>
       <label class="pref-row">快速记录快捷键<select id="quickKey" disabled>${['⌥⌘N','⇧⌘空格','⌃⌥N','⌥⌘J','关闭'].map(k=>`<option>${k}</option>`).join('')}</select></label>
     </section>`,'settings')
   if(portable)renderLocation(portable)
@@ -665,9 +662,11 @@ function settings(){
     label.textContent=backupLabel(state)
     if(state.error){label.classList.add('pref-error');label.title=state.error}
   })
-  const hk=$<HTMLSelectElement>('#quickKey',el)
-  native('hotkey').then(v=>{hk.value=v;hk.disabled=false})
-  hk.onchange=async()=>{try{hk.value=await native('hotkey',hk.value)}catch(e){fail(e);hk.value=await native('hotkey')}}
+  for(const [id,key] of [['quickKey','hotkey'],['taskKey','taskHotkey']]){
+    const hk=$<HTMLSelectElement>('#'+id,el)
+    native(key).then(v=>{hk.value=v;hk.disabled=false})
+    hk.onchange=async()=>{try{hk.value=await native(key,hk.value)}catch(e){fail(e);hk.value=await native(key)}}
+  }
   $$('[data-pref]',el).forEach(b=>b.onclick=()=>{
     const v=b.dataset.v!,key=b.dataset.pref!
     if(key==='wide')db.wide=v==='true'

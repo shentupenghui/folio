@@ -13,17 +13,19 @@ export function compose(c:Capture,old?:Note){
   const lines=c.text.trim().split(/\r?\n/)
   const blocks=lines.map(s=>safeURL(s.trim())&&!/\s/.test(s.trim())?cardData(s.trim()):p(s))
   const content:JSONContent[]=c.mode==='task'?[{type:'taskList',content:lines.filter(s=>s.trim()).map(s=>({type:'taskItem',attrs:{checked:false},content:[p(s)]}))}]:c.text.trim()?blocks:[]
-  content.push(...c.files)
+  if(c.mode==='task'&&content[0]?.content?.length)content[0].content[0].content!.push(...c.files)
+  else content.push(...c.files)
   const title=c.title.trim()||lines[0].slice(0,42)||c.files[0]?.attrs?.name||'快速记录'
   const target=old||fresh(title,c.mode==='note'?c.destination:'')
-  if(!old&&['inbox','task'].includes(c.mode))target.inbox=true
+  if(!old&&c.mode==='inbox')target.inbox=true
+  if(!old&&c.mode==='task')target.taskInbox=true
   if(c.mode==='daily'&&!old){target.date=c.date;target.icon='🗓️';target.title=new Date(c.date+'T12:00:00').toLocaleDateString('zh-CN',{dateStyle:'full'})}
   const original=old?.body.content||[]
   target.body=identify(doc(...original,...content))
   target.tags=[...new Set([...(target.tags||[]),...c.tags])]
   return target
 }
-function capture(){
+function capture(tasksOnly=false){
   document.body.className='capture'
   $('#app').innerHTML=`<section id="capture">
   <header><img src="brand.svg" width="24"><strong>快速记录</strong><div class="switch">${['收件箱','新文档','今日笔记','追加','任务'].map((v,j)=>`<button data-mode="${['inbox','note','daily','append','task'][j]}">${v}</button>`).join('')}</div>${btn('X','close','收起，保留草稿')}</header>
@@ -32,7 +34,13 @@ function capture(){
   <div class="previews"></div>
   <footer>${btn('Paperclip','add','添加图片或文件')}<input id="ctags" placeholder="# 标签"><button id="discard">清空</button><button class="primary" id="commit">保存　⌘ ↵</button></footer></section>`
   const title=$<HTMLInputElement>('#ctitle'),text=$<HTMLTextAreaElement>('#draft'),dest=$<HTMLSelectElement>('#dest'),date=$<HTMLInputElement>('#date'),tag=$<HTMLInputElement>('#ctags')
-  let mode='inbox',files:JSONContent[]=[],notes:Outline[]=[],folders:{id:string,path:string}[]=[],busy=false
+  if(tasksOnly){
+    $('#capture .switch').hidden=true
+    $('#capture strong').textContent='新建任务 · 任务收件箱'
+    $('.capture-to').hidden=true
+    $('#commit').textContent='添加　↵'
+  }
+  let mode=tasksOnly?'task':'inbox',files:JSONContent[]=[],notes:Outline[]=[],folders:{id:string,path:string}[]=[],busy=false
   let draftTimer=0,loaded=false
   const value=():Capture=>({title:title.value,text:text.value,tags:splitTags(tag.value),files,mode,destination:dest.value,date:date.value})
   async function saveDraft(){
@@ -55,7 +63,7 @@ function capture(){
     const previous=dest.value
     dest.innerHTML=mode==='append'?notes.map(n=>`<option value="${n.id}">${esc(nameOf(n as Note))}</option>`).join(''):'<option value="">我的空间</option>'+folders.map(f=>`<option value="${f.id}">${esc(f.path)}</option>`).join('')
     if([...dest.options].some(o=>o.value===previous))dest.value=previous
-    text.placeholder=mode==='task'?'每行一个待办事项…':'写点什么，或粘贴截图、网址…'
+    text.placeholder=tasksOnly?'输入任务，回车添加，Shift + 回车换行…':mode==='task'?'每行一个待办事项…':'写点什么，或粘贴截图、网址…'
     $('.previews').innerHTML=files.map((b,j)=>`<button data-del="${j}" class="cut">${b.type==='image'?'📷':'📎'} ${esc(b.attrs?.alt||b.attrs?.name)} ×</button>`).join('')
     $$('[data-del]').forEach((b,j)=>b.onclick=()=>{files.splice(j,1);paint();changed()})
     text.focus()
@@ -112,14 +120,14 @@ function capture(){
   document.onkeydown=e=>{
     if(e.isComposing)return
     if(e.key==='Escape')native('closePane')
-    if(e.key==='Enter'&&e.metaKey){e.preventDefault();commit()}
+    if(e.key==='Enter'&&(e.metaKey||(tasksOnly&&!e.shiftKey&&e.target===text))){e.preventDefault();commit()}
   }
   window.addEventListener('unhandledrejection',e=>fail(e.reason))
   return refresh()
 }
 
 export async function remote({id,kind}:{id:string,kind:string}){
-  if(kind==='quick')return capture()
+  if(kind==='quick')return capture(id==='task')
   document.documentElement.classList.add('remote','collapsed')
   document.body.className='remote-pane'
   $('#bar').innerHTML=`${btn('Search','pick','切换文档')}<b id="remote-title" class="cut"></b><span id="remote-save"></span>${btn('Paperclip','attach','插入文件')}${kind==='window'?btn('Pin','pin','窗口置顶'):btn('ExternalLink','float','在独立窗口打开')}${btn('X','close','关闭')}`
