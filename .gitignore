@@ -1,0 +1,41 @@
+# Local builds and dependencies
+build/
+node_modules/
+dist/
+*.app/
+*.dSYM/
+*.zip
+*.dmg
+.DS_Store
+/导出示例/
+
+# User libraries, exports and local backup state
+*.sqlite
+*.sqlite-*
+*.folioenc
+*.folio
+/Folio.json
+/workspace.json
+/folders.json
+/FolderState.json
+/documents/
+/trash/
+/collections/
+/Images/
+/Attachments/
+/Snapshots/
+/MigrationBackups/
+/SearchCache/
+
+# Machine-specific settings and credentials
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.pem
+*.mobileprovision
+xcuserdata/
+*.xcuserstate
+.idea/
+.vscode/

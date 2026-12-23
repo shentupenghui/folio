@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: folio-image:; font-src 'self'; object-src 'none'; base-uri 'none';form-action 'none'">
+<title>折页</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="studio.css">
+<link rel="stylesheet" href="workspace.css">
+<link rel="stylesheet" href="plus.css">
+<link rel="stylesheet" href="taskPicker.css">
+<link rel="stylesheet" href="planning.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side"></aside>
+  <main>
+    <header id="bar"></header>
+    <nav id="tabs" hidden></nav>
+    <div id="stage">
+      <div id="scroll"></div>
+      <aside id="outline" hidden></aside>
+    </div>
+    <div id="find" hidden></div>
+  </main>
+</div>
+<div id="tools" hidden></div>
+<div id="handle" hidden></div>
+<div id="line" hidden></div>
+<div id="selection" hidden></div>
+<div id="popup" hidden></div>
+<div id="layer" hidden></div>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="attach" multiple hidden>
+<input type="file" id="image" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+<script defer src="main.js"></script>
+</body>
+</html>

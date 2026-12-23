@@ -1,0 +1,341 @@
+import {Editor,Node,type JSONContent} from '@tiptap/core'
+import StarterKit from '@tiptap/starter-kit'
+import {TaskList,TaskItem} from '@tiptap/extension-list'
+import {TableKit} from '@tiptap/extension-table'
+import Highlight from '@tiptap/extension-highlight'
+import {Attachment,SiteCard,picture,inspectImage,webForm,attach,loadFiles,cardData,safeURL} from './media'
+import {blockPicker,locate,previewLinks,quoteOf} from './knowledge'
+import {Placeholder} from '@tiptap/extensions'
+import {Markdown} from '@tiptap/markdown'
+import {Plugin,PluginKey} from '@tiptap/pm/state'
+import {Decoration,DecorationSet} from '@tiptap/pm/view'
+import { $, $$, btn, esc, i, native, ask, menu, pop, closePop, toast, fail, type Icon } from './ui'
+import {nameOf,type Note} from './model'
+import {groupTypes} from './nodes'
+import {mountBlocks} from './blocks'
+import {styleCard,cardView,colors} from './cards'
+import {schedule,planEditor} from './planner'
+
+type Host={
+  get:(id:string)=>Note|undefined,
+  change:(value:JSONContent)=>void,
+  child:(title:string,body?:JSONContent)=>Note,
+  choose:(f:(n:Note)=>void)=>void,
+  open:(id:string,block?:string)=>void,
+  notes:()=>Note[]
+}
+const tools=$('#tools'),handle=$('#handle'),line=$('#line'),popup=$('#popup')
+export async function imageFile(file:File){
+  if(file.size>25_000_000)throw Error('图片需小于 25 MB')
+  const url=await new Promise<string>((ok,no)=>{
+    const reader=new FileReader()
+    reader.onload=()=>ok(String(reader.result))
+    reader.onerror=()=>no(new Error('图片读取失败'))
+    reader.readAsDataURL(file)
+  })
+  return native('addImage',url)
+}
+export function pickImage(cb:(src:string)=>void){
+  const input=$<HTMLInputElement>('#image')
+  input.value=''
+  input.onchange=async()=>{
+    const f=input.files?.[0]
+    if(f)try{cb(await imageFile(f))}catch(e){fail(e)}
+  }
+  input.click()
+}
+
+const cmds:[string,Icon,string,string][]=[
+  ['paragraph','Type','正文','text'],['h1','Heading1','一级标题','h1'],['h2','Heading2','二级标题','h2'],['h3','Heading3','三级标题','h3'],
+  ['task','ListChecks','任务清单','todo task'],['bullet','List','无序列表','bullet'],['number','ListOrdered','有序列表','number'],
+  ['page','FilePlus2','新建子页面','page'],['reference','Files','插入文档卡片','card'],['inline','Link2','链接已有文档','link'],['pic','Image','图片','image'],['table','Table2','表格','table'],
+  ['quote','Quote','引用','quote'],['codeblock','CodeXml','代码块','code'],['hr','Minus','分割线','divider'],
+  ['fold','ChevronsUpDown','折叠块','toggle fold'],['callout','TextQuote','提示框','callout'],
+  ['motif','Rows3','装饰分割线','dots'],
+  ['attach','Paperclip','文件附件','file pdf'],['web','Globe','网页收藏','site bookmark url'],
+  ['blocklink','Link','引用内容块','block link'],
+]
+export function createEditor(note:Note,host:Host){
+  const openPDF=(src:string,name:string,page=1)=>{
+    const w=window as any
+    if(w.pane)native('owner',JSON.stringify({op:'pdf',src,id:note.id,name,page})).catch(fail)
+    else w.openPdf(note.id,src,name,page)
+  }
+  const PDFRef=Node.create({
+    name:'pdfRef',group:'inline',inline:true,atom:true,selectable:false,
+    addAttributes(){return {src:{default:''},page:{default:1},name:{default:'PDF'}}},
+    renderHTML({node}){return ['span',{class:'internal',contenteditable:'false','data-pdf':node.attrs.src,'data-name':node.attrs.name,'data-page-no':node.attrs.page},node.attrs.name+' · 第 '+node.attrs.page+' 页']},
+    renderMarkdown(n){return '['+n.attrs?.name+' · 第 '+n.attrs?.page+' 页]'}
+  })
+  let activeSlash=false, sel=0, slashFrom=0, list=cmds
+  let lastQuery=''
+  const internal=Node.create({
+    name:'noteLink',group:'inline',inline:true,atom:true,selectable:false,
+    addAttributes(){return {target:{default:''},block:{default:'',parseHTML:el=>el.dataset.block||''}}},
+    parseHTML(){return [{tag:'span[data-reference]'}]},
+    renderHTML({node}){
+      const n=host.get(node.attrs.target)
+      const block=node.attrs.block
+      return ['span',{'data-reference':'','data-block':block,target:node.attrs.target,class:'internal',contenteditable:'false'},n?(block?quoteOf(n,block).slice(0,42):nameOf(n)):'已移除的文档']
+    },
+    renderMarkdown(node){return '[['+nameOf(host.get(node.attrs?.target))+(node.attrs?.block?'#^'+node.attrs.block:'')+']]'},
+    renderText({node}){return nameOf(host.get(node.attrs.target))}
+  })
+  const highlights=new PluginKey<DecorationSet>('findInPage')
+  const card=Node.create({
+    name:'pageCard',group:'block',atom:true,selectable:true,
+    addAttributes(){return {target:{default:''},tint:{default:'sky'},size:{default:'third'},image:{default:''},layout:{default:'stack'}}},
+    parseHTML(){return [{tag:'section[data-page]'}]},
+    renderHTML({node}){return ['section',{'data-page':'',target:node.attrs.target,tint:node.attrs.tint},nameOf(host.get(node.attrs.target))]},
+    renderMarkdown(node){return '[['+nameOf(host.get(node.attrs?.target))+']]'},
+    addNodeView(){return ({node,getPos,editor})=>cardView(node.attrs,host.get,host.open,()=>{
+      const pos=getPos()
+      if(pos!==undefined)styleCard(editor,pos,pickImage)
+    })}
+  })
+  function insertImage(src:string){
+    if(!ed.isDestroyed)ed.chain().focus().setImage({src}).run()
+  }
+  function insertMedia(content:JSONContent|JSONContent[]){
+    if(!ed.isDestroyed)ed.chain().focus().insertContent(content).run()
+  }
+  const ed:Editor=new Editor({
+    element:$('#body'),content:note.body,
+    extensions:[
+      StarterKit.configure({link:{openOnClick:false,defaultProtocol:'https'},heading:{levels:[1,2,3]}}),
+      TaskList,TaskItem.configure({nested:true}),TableKit.configure({table:{resizable:false}}),
+      ...groupTypes,schedule,PDFRef,Highlight.configure({multicolor:true}),picture.configure({allowBase64:true}),Attachment.configure({openPDF}),SiteCard,card,internal,Markdown,
+      Placeholder.configure({placeholder:({node})=>node.type.name==='paragraph'?'输入文字，或按 / 插入内容块':'',showOnlyCurrent:true,includeChildren:false})
+    ],
+    editorProps:{
+      attributes:{spellcheck:'false','aria-label':'正文'},
+      handleDOMEvents:{
+        compositionend(){window.setTimeout(updateSlash,35);return false},
+        click(_view,e){
+          const pdf=(e.target as Element).closest<HTMLElement>('[data-pdf]')
+          if(pdf){openPDF(pdf.dataset.pdf!,pdf.dataset.name!,Number(pdf.dataset.pageNo));return true}
+          if(e.target instanceof HTMLImageElement){
+            const img=e.target
+            ed.state.doc.descendants((node,pos)=>{
+              if(node.type.name==='image'&&ed.view.nodeDOM(pos)===img)inspectImage(ed,node.attrs.src,pos)
+            })
+            return true
+          }
+          const ref=(e.target as Element).closest('[data-reference]')
+          if(ref){
+            e.preventDefault()
+            const n=host.get(ref.getAttribute('target')||'')
+            if(n)host.open(n.id,ref.getAttribute('data-block')||'')
+            else toast('这篇文档已被移除',true)
+            return true
+          }
+          const a=(e.target as Element).closest('a')
+          if(a){e.preventDefault();native('url',a.href);return true}
+          return false
+        }
+      },
+      handleKeyDown(_view,e){
+        if(e.isComposing || e.keyCode===229)return false
+        const {empty,$from}=ed.state.selection
+        if(empty&&e.key==='['&&!ed.isActive('codeBlock')&&$from.parent.textBetween(0,$from.parentOffset,undefined,' ').endsWith('[')){
+          const pos=$from.pos
+          host.choose(n=>ed.chain().focus().insertContentAt({from:pos-1,to:pos},{type:'noteLink',attrs:{target:n.id}}).run())
+          return true
+        }
+        if(activeSlash && !popup.hidden&&popup.classList.contains('slash')){
+          if(e.key==='Escape'){hideSlash();return true}
+          if(e.key==='Enter' || e.key==='Tab'){useSlash(sel);return true}
+          if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+            sel=(sel+(e.key==='ArrowUp'?-1:1)+list.length)%list.length
+            highlight();return true
+          }
+        }
+        if(e.key==='Tab'){
+          const li=ed.isActive('taskItem')?'taskItem':'listItem'
+          if(ed.isActive(li)){ e.shiftKey?ed.commands.liftListItem(li):ed.commands.sinkListItem(li);return true }
+        }
+        if(e.key==='ArrowUp'&&ed.state.selection.from===1){
+          const t=$<HTMLTextAreaElement>('#title'); t.focus(); t.setSelectionRange(t.value.length,t.value.length);return true
+        }
+        return false
+      },
+      handlePaste(_v,e){
+        const files=e.clipboardData?.files
+        if(files?.length){loadFiles([...files]).then(insertMedia).catch(fail);return true}
+        const s=e.clipboardData?.getData('text/plain').trim()||''
+        const match=s.match(/^folio:\/\/block\/([\w-]+)\/([\w-]+)$/)
+        if(match&&host.get(match[1])){
+          insertMedia({type:'noteLink',attrs:{target:match[1],block:match[2]}});return true
+        }
+        if(safeURL(s)&&!/\s/.test(s)&&ed.state.selection.empty&&!ed.state.selection.$from.parent.textContent&&!ed.isActive('codeBlock')){
+          insertMedia(cardData(s));return true
+        }
+        return false
+      },
+      handleDrop(view,e){
+        const files=e.dataTransfer?.files
+        if(files?.length){
+          const loc=view.posAtCoords({left:e.clientX,top:e.clientY})
+          if(loc)ed.commands.setTextSelection(loc.pos)
+          loadFiles([...files]).then(insertMedia).catch(fail);return true
+        }
+        return false
+      }
+    },
+    onUpdate:({editor})=>{host.change(editor.getJSON());handle.hidden=true;requestAnimationFrame(updateSlash)},
+    onSelectionUpdate:()=>{requestAnimationFrame(floating);if(activeSlash)requestAnimationFrame(updateSlash)},
+    onBlur:()=>{tools.hidden=true},
+  })
+  ed.registerPlugin(new Plugin<DecorationSet>({
+    key:highlights,
+    state:{
+      init:()=>DecorationSet.empty,
+      apply:(tr,old)=>tr.getMeta(highlights)??old.map(tr.mapping,tr.doc)
+    },
+    props:{decorations:state=>highlights.getState(state)}
+  }))
+  function link(){
+    const current=ed.getAttributes('link').href || ''
+    ask('添加链接',current,value=>{
+      if(ed.isDestroyed)return
+      const c=ed.chain().focus().extendMarkRange('link')
+      if(!value){c.unsetLink().run();return}
+      const href=/^(https?:\/\/|mailto:)/i.test(value)?value:'https://'+value
+      try{ new URL(href) }catch{toast('链接格式有误',true);return}
+      if(ed.state.selection.empty&&!current)c.insertContent({type:'text',text:value,marks:[{type:'link',attrs:{href}}]}).run()
+      else c.setLink({href}).run()
+    },'粘贴网址，留空可取消链接','应用')
+  }
+  function insertCard(n:Note){
+    const tint=['sky','mint','peach'][ed.getJSON().content!.filter(c=>c.type==='pageCard').length%3]
+    ed.chain().focus().insertContent({type:'pageCard',attrs:{target:n.id,tint}}).run()
+  }
+  function format(key:string) {
+    if(ed.isDestroyed)return
+    const c=ed.chain().focus()
+    switch(key){
+      case 'undo':return ed.commands.undo()
+      case 'redo':return ed.commands.redo()
+      case 'paragraph':return c.clearNodes().run()
+      case 'h1':case 'h2':case 'h3':return c.toggleHeading({level:Number(key[1]) as 1|2|3}).run()
+      case 'bold':return c.toggleBold().run()
+      case 'italic':return c.toggleItalic().run()
+      case 'underline':return c.toggleUnderline().run()
+      case 'strike':return c.toggleStrike().run()
+      case 'highlight':return c.toggleHighlight().run()
+      case 'code':return c.toggleCode().run()
+      case 'link':return link()
+      case 'pic':return pickImage(insertImage)
+      case 'attach':return attach(insertMedia)
+      case 'web':return webForm(insertMedia)
+      case 'blocklink':return blockPicker(host.notes(),(n,id)=>insertMedia({type:'noteLink',attrs:{target:n.id,block:id}}))
+      case 'bullet':return c.toggleBulletList().run()
+      case 'number':return c.toggleOrderedList().run()
+      case 'task':return c.toggleTaskList().run()
+      case 'quote':return c.toggleBlockquote().run()
+      case 'codeblock':return c.toggleCodeBlock().run()
+      case 'table':return c.insertTable({rows:3,cols:3,withHeaderRow:true}).run()
+      case 'hr':return c.setHorizontalRule().run()
+      case 'motif':return c.insertContent({type:'horizontalRule',attrs:{motif:'stars'}}).run()
+      case 'fold':return ask('插入折叠块','',label=>{
+        if(!ed.isDestroyed)ed.chain().focus().insertContent({type:'fold',attrs:{label:label||'折叠内容'},content:[{type:'paragraph'}]}).run()
+      },'折叠标题','插入')
+      case 'callout':return c.insertContent({type:'callout',content:[{type:'paragraph'}]}).run()
+      case 'page':return ask('新建子页面','',s=>{if(!ed.isDestroyed)insertCard(host.child(s))},'子页面标题','创建')
+      case 'reference':return host.choose(insertCard)
+      case 'inline':return host.choose(n=>ed.chain().focus().insertContent({type:'noteLink',attrs:{target:n.id}}).run())
+    }
+  }
+  function floating(){
+    if(ed.isDestroyed)return
+    const {from,to,empty}=ed.state.selection
+    tools.hidden=true
+    if(!ed.isFocused||empty||!ed.state.doc.textBetween(from,to).trim()||!$('#layer').hidden)return
+    const a=ed.view.coordsAtPos(from),b=ed.view.coordsAtPos(to)
+    if(a.top<52||a.top>innerHeight)return
+    const options:[string,Icon,string][]=[['bold','Bold','加粗'],['italic','Italic','斜体'],['underline','Underline','下划线'],['strike','Strikethrough','删除线'],['code','Code','行内代码'],['highlight','Highlighter','高亮'],['link','Link2','链接']]
+    tools.innerHTML=options.map(([key,icon,name])=>btn(icon,'fmt-'+key,name,16,ed.isActive(key)?'active':'')).join('')+btn('Palette','colors','文字颜色与高亮',17)
+    tools.hidden=false
+    tools.style.top=(a.top>104?a.top-49:b.bottom+9)+'px'
+    tools.style.left=Math.min(innerWidth-tools.offsetWidth-12,Math.max(12,(a.left+b.right-tools.offsetWidth)/2))+'px'
+  }
+  tools.onmousedown=e=>e.preventDefault()
+  tools.onclick=e=>{
+    const t=(e.target as Element).closest<HTMLElement>('[data-cmd]')
+    if(t){e.stopPropagation();if(t.dataset.cmd==='colors')return colors(ed,t);format(t.dataset.cmd!.slice(4));floating()}
+  }
+  function hideSlash(){
+    if(popup.classList.contains('slash'))closePop()
+    activeSlash=false;sel=0
+  }
+  function useSlash(j:number){
+    const key=list[j]?.[0]
+    hideSlash()
+    if(!key)return
+    ed.commands.deleteRange({from:slashFrom,to:ed.state.selection.from})
+    format(key)
+  }
+  function highlight(){
+    $$('.option',popup).forEach((el,j)=>el.classList.toggle('hot',sel===j))
+    $('.hot',popup)?.scrollIntoView({block:'nearest'})
+  }
+  function updateSlash(){
+    if(ed.isDestroyed||!ed.isFocused||ed.view.composing)return
+    const {empty,$from}=ed.state.selection
+    const match=$from.parent.textContent.slice(0,$from.parentOffset).match(/^[/／]([^/／\s]*)$/)
+    if(!empty||!match||ed.isActive('codeBlock'))return hideSlash()
+    const word=match[1].toLowerCase()
+    list=cmds.filter(([_k,_i,n,en])=>(n+en).includes(word))
+    if(!list.length)return hideSlash()
+    if(word!==lastQuery)sel=0
+    lastQuery=word;activeSlash=true;slashFrom=$from.pos-match[0].length
+    const rect=ed.view.coordsAtPos(slashFrom)
+    const el=pop(rect,'<label>插入内容</label>'+list.map(([_k,icon,name],j)=>`<button class="option" data-opt="${j}">${i(icon,17)}${name}</button>`).join(''),'slash menu')
+    el.onmousedown=e=>{
+      e.preventDefault()
+      const opt=(e.target as Element).closest<HTMLElement>('[data-opt]')
+      if(opt)useSlash(Number(opt.dataset.opt))
+    }
+    highlight()
+  }
+  const unmount=mountBlocks(ed,{id:note.id,child:host.child,card:pos=>styleCard(ed,pos,pickImage)},updateSlash)
+  const stopPreview=previewLinks(ed.view.dom,host.get)
+  ed.view.dom.oncontextmenu=e=>{
+    const task=(e.target as Element).closest<HTMLElement>('li[data-checked]')
+    if(task&&ed.isEditable){
+      e.preventDefault()
+      const pos=ed.view.posAtDOM(task,0)-1,node=ed.state.doc.nodeAt(pos)
+      if(node?.type.name==='taskItem')planEditor(node.toJSON(),a=>{
+        if(!ed.isDestroyed&&ed.state.doc.nodeAt(pos)?.attrs.bid===node.attrs.bid)ed.view.dispatch(ed.state.tr.setNodeAttribute(pos,'plan',a))
+      })
+      return
+    }
+    const cell=(e.target as Element).closest('th,td')
+    if(!cell)return
+    e.preventDefault()
+    ed.commands.setTextSelection(ed.view.posAtDOM(cell,0)+1)
+    menu({left:e.clientX,top:e.clientY,bottom:e.clientY},[
+      ['Plus','下方添加行',()=>ed.chain().focus().addRowAfter().run()],
+      ['Columns2','右侧添加列',()=>ed.chain().focus().addColumnAfter().run()],
+      ['Minus','删除当前行',()=>ed.chain().focus().deleteRow().run()],
+      ['Minus','删除当前列',()=>ed.chain().focus().deleteColumn().run()],
+      ['Trash2','删除表格',()=>ed.chain().focus().deleteTable().run(),'','red']
+    ])
+  }
+  function find(s:string,idx:number){
+    const hits:number[]=[]
+    if(s)ed.state.doc.descendants((n,pos)=>{
+      if(!n.text)return
+      let start=0
+      while((start=n.text.toLowerCase().indexOf(s.toLowerCase(),start))!==-1){hits.push(pos+start);start+=s.length}
+    })
+    const cur=hits.length?(idx+hits.length)%hits.length:-1
+    const deco=hits.map((start,j)=>Decoration.inline(start,start+s.length,{class:j===cur?'match current':'match'}))
+    ed.view.dispatch(ed.state.tr.setMeta(highlights,DecorationSet.create(ed.state.doc,deco)))
+    $('.match.current',ed.view.dom)?.scrollIntoView({block:'center'})
+    return {index:cur+1,total:hits.length}
+  }
+  return {ed,format,find,locate:(id:string)=>locate(ed,id),dispose(){
+    hideSlash();stopPreview();unmount();handle.hidden=tools.hidden=true;ed.destroy()
+  }}
+}
