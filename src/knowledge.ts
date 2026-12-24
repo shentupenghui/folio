@@ -26,10 +26,8 @@ export function branches(db:Workspace,note:(n:Note)=>string){
 export function splitTags(input:string){
   return [...new Set(input.trim().split(/[\s，,＃#]+/).map(v=>v.replace(/^\/+|\/+$/g,'').replace(/\/+/g,'/')).filter(Boolean))]
 }
-export function inlineTags(note:Note){
-  const s=note.title+' '+textOf(note.body)
-  return [...new Set([...s.matchAll(/(?:^|\s)[#＃]([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/gu)].map(m=>m[1]))]
-}
+import {inlineTags} from './tags'
+export {inlineTags}
 export const tags=(n:Note)=>[...new Set([...(n.tags||[]),...inlineTags(n)])]
 export const matchesTag=(n:Note,tag:string)=>tags(n).some(t=>t===tag||t.startsWith(tag+'/'))
 export function tagEditor(n:Note,notes:Note[],save:(v:string[])=>void){

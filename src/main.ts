@@ -2,7 +2,7 @@ import { $, $$, i, esc, btn, emoji, menu, pop, ask, dismiss, closeDialogs, close
 import {parseSpace,sample,fresh,nameOf,textOf,visit,dayKey,count,doc,p,packet,identify,type Workspace,type Note,type Folder} from './model'
 import {createEditor,pickImage} from './editor'
 import {recordChild,resolveBlock,revision} from './transfers'
-import {taskIndex} from './taskTree'
+import {taskIndex,restoreParents} from './taskTree'
 import {versions} from './versions'
 import {design,applyDesign,templates,saveTemplate,newJournal,insertTemplate} from './design'
 import {branches,folderChain,folderPath,tagEditor,tags,matchesTag,getBlock} from './knowledge'
@@ -14,17 +14,20 @@ import {scheduleAlerts,reminderCenter,refreshPermission,alertAction} from './rem
 import {leaveTaskView,taskView} from './tasksPanel'
 import {initializeCalendar,calendarChanged,leaveCalendar} from './calendarRefresh'
 import {showCalendar,selectDate} from './calendar'
-import {compareFolder} from './conflicts'
+import {compareFolder,watchFolder} from './conflicts'
 import {bulkImport,chooseFolder,backups,backupLabel,type FolderStatus} from './library'
 import {graph} from './insights'
 import {clip,markPdf,openPdf} from './clips'
-import {printDoc,exportHTML} from './print'
+import {pdfOptions,printDoc,exportHTML} from './print'
 import {quickOpen} from './quickOpen'
 import {replacePanel,controls} from './replace'
 import {archive} from './archive'
 import {receiveActions,systemLink,shortcutHelp} from './links'
 import {collections} from './collections'
 
+import {parseQuery,evaluate,findNotes} from './searchRules'
+import {tagActions,combineTags} from './tagManager'
+import {moveBlocks} from './transfers'
 let db:Workspace
 let page='', editor:ReturnType<typeof createEditor>|undefined
 const history:string[]=[],future:string[]=[]
@@ -84,6 +87,7 @@ async function flushNotes():Promise<boolean>{
 }
 function persist(n?:Note,touch=true){
   if(n){
+    restoreParents(n.body)
     pending.add(n.id)
     if(touch)n.modified=Date.now()
   }else metaDirty=true
@@ -128,6 +132,7 @@ function sidebar(){
         ${nav('sets','Table2','合集')}
         <button class="row" data-cmd="tools" aria-haspopup="menu">${i('Ellipsis',18)}更多工具${i('ChevronRight',14)}</button>
       </nav>
+      ${db.pinnedTags?.length?'<div class="caption">常用标签</div>'+db.pinnedTags.map(t=>`<button class="row" data-cmd="tagfilter" data-tag="${esc(t)}">${i('Hash',15)}<span class="cut">${esc(t)}</span></button>`).join(''):''}
       <div class="caption">文件夹${btn('Plus','folder','新建文件夹  ⇧⌘N',16)}</div>
       ${branches(db,sideNote)}
       ${notes.filter(n=>!n.folder&&!n.inbox&&!n.taskInbox&&!n.date&&!get(n.parent||'')).map(sideNote).join('')}
@@ -217,6 +222,8 @@ function documentPage(n:Note){
   }
   let conversion:ReturnType<typeof revision>|undefined
   editor=createEditor(n,{
+    desk,
+    moveBlocks:ids=>moveBlocks(desk,n,ids,fn=>search(fn,'将所选内容移到…')),
     converted:()=>{conversion?.commit('已将所选内容移入子页面');conversion=undefined},
     get,resolve:(id,bid)=>resolveBlock(db,id,bid),open:jump,notes:live,template:fn=>insertTemplate(db,fn),choose:fn=>search(fn),child:(title,body)=>{
       const child={...fresh(title,n.folder,identify(body||doc(p()))),parent:n.id}
@@ -423,7 +430,9 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'noteMenu':return target&&noteMenu(target,el!,!side.contains(el!))
     case 'nav':if(id==='days'&&n?.date)selectDate(n.date);return go(id)
     case 'go':return go(id)
-    case 'taskInbox':case 'pending':case 'completed':case 'todayTasks':case 'laterTasks':case 'lateTasks':return taskView(desk,key)
+    case 'taskInbox':case 'pending':case 'completed':case 'todayTasks':case 'laterTasks':case 'lateTasks':
+      if(page!=='tasks')go('tasks')
+      return taskView(desk,key)
     case 'today':return daily()
     case 'restoreNote':
       if(target){delete target.deleted;persist(target,false);go(target.id);toast('文档已恢复')}return
@@ -443,7 +452,8 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'focus':case 'reading':case 'typewriter':return setMode(key)
     case 'viewMenu':return viewMenu(el!)
     case 'html':return exportHTML(n).catch(fail)
-    case 'png':case 'pdf':return printDoc(n,key)
+    case 'pdf':return pdfOptions(n)
+    case 'png':return printDoc(n,key)
     case 'ancestor':
       if(n.date){selectDate(n.date);return go('days')}
       if(n.parent&&get(n.parent))return go(n.parent)
@@ -460,8 +470,8 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'design':return design(n,db,persist,resizeTitle)
     case 'cover':return covers(n)
     case 'more':return noteMenu(n,el!,true)
-    case 'share':return menu(el!,[['Image','导出 PNG 长图',()=>printDoc(n,'png')],['FileText','导出分页 PDF',()=>printDoc(n,'pdf'),'⌘ P'],['Globe','导出离线网页',()=>exportHTML(n).catch(fail)],['FileDown','导出 Markdown',exportNote,'⇧ ⌘ S']],true)
-    case 'attach':case 'web':case 'blocklink':
+    case 'share':return menu(el!,[['Image','导出 PNG 长图',()=>printDoc(n,'png')],['FileText','导出分页 PDF',()=>pdfOptions(n),'⌘ P'],['Globe','导出离线网页',()=>exportHTML(n).catch(fail)],['FileDown','导出 Markdown',exportNote,'⇧ ⌘ S']],true)
+    case 'collectionView':case 'attach':case 'web':case 'blocklink':
     case 'inlineMath':case 'formula':case 'whiteboard':case 'codeblock':case 'table':case 'insertTemplate':
     case 'diagram':case 'undo':case 'bold':case 'italic':case 'underline':case 'link':case 'redo':return editor?.format(key)
   }
@@ -542,6 +552,16 @@ scroll.onscroll=()=>{
 }
 window.addEventListener('resize',()=>{dragZones();resizeTitle()})
 window.addEventListener('blur',()=>{if(db)flushNotes()})
+let renderedDay=dayKey()
+function rollover(){
+  if(!db||renderedDay===dayKey()||document.hidden||!$('#layer').hidden||$('#exportProgress')||
+     $('.task-inline,.new-child,.task-entry:not([hidden]),.bulk:not([hidden])'))return
+  renderedDay=dayKey()
+  const note=current()
+  if(note?.date)dayTasks(desk,note.date)
+  if(page==='tasks'||page==='days')render()
+  scheduleAlerts(db)
+}
 window.addEventListener('unhandledrejection',e=>fail(e.reason))
 window.addEventListener('error',e=>{if(e.message){fail(e);native('error',e.message+' '+e.error?.stack)}})
 function syncSystemAlerts(){
@@ -552,7 +572,7 @@ function syncSystemAlerts(){
 window.addEventListener('folio-alert-permission',syncSystemAlerts)
 window.addEventListener('folio-due-change',()=>announce(new Set()))
 Object.assign(window,{doCommand:command,flushNotes,
-  folioResume:()=>{calendarChanged();syncSystemAlerts()},
+  folioResume:()=>{rollover();window.dispatchEvent(new Event('folio-rescan'));calendarChanged();syncSystemAlerts()},
   prepareQuit:async()=>{
     if(!await flushNotes())return false
     await scheduleAlerts(db,true)
@@ -564,6 +584,11 @@ async function boot(){
     const {raw,bootstrap,preferences}=await native('boot')
     initializeCalendar(preferences);loadDueTime(preferences)
     db=raw?parseSpace(raw):sample()
+    let repaired=0
+    for(const n of live()){
+      const count=restoreParents(n.body)
+      if(count){repaired+=count;persist(n,false)}
+    }
     if(bootstrap){
       db.notes.forEach(n=>{identify(n.body);pending.add(n.id)})
       persist()
@@ -572,7 +597,8 @@ async function boot(){
     if(db.split&&!get(db.split))db.split=undefined
     prefs();go(db.last)
     const folderState=await native('ready')
-    folderStatus(folderState)
+    folderStatus(folderState);watchFolder(desk);window.setInterval(rollover,30000)
+    if(repaired)toast('已重新打开 '+repaired+' 项仍有未完成子任务的上层任务')
     if(folderState.problem)toast(folderState.problem,true)
     scheduleAlerts(db)
     if(db.split)await pane(db.split,'split')
@@ -763,16 +789,31 @@ async function importFile(){
     if(parsed?.content?.length){editor?.ed.commands.setContent(parsed);persist(n)}
   }catch{toast('已按纯文本导入')}
 }
-async function exportNote(){
+import {frontmatter} from './frontmatter'
+async function exportNote(withProperties?:boolean){
   const n=current()
   if(!n||!editor){toast('请先打开一篇文档');return}
-  const raw='# '+nameOf(n)+'\n\n'+(n.eventInfo?n.eventInfo.details+'\n\n':'')+editor.ed.getMarkdown()
+  const metadata=frontmatter(db,n)
+  if(metadata&&withProperties===undefined){
+    const el=modal(`<h2>导出 Markdown</h2><label>包含合集属性（YAML）<input type="checkbox" checked></label><footer><button data-cmd="cancel">取消</button><button class="primary">导出…</button></footer>`,'arrange')
+    $('.primary',el).onclick=()=>{dismiss();return exportNote($<HTMLInputElement>('input',el).checked)}
+    return
+  }
+  const raw=(withProperties?metadata:'')+'# '+nameOf(n)+'\n\n'+(n.eventInfo?n.eventInfo.details+'\n\n':'')+editor.ed.getMarkdown()
   if(await native('export',raw,{name:nameOf(n)}))toast('已导出 Markdown')
 }
 async function replace(next:Workspace,adopt=false,merge?:{ids:Set<string>,token:string}){
   if(next.split&&!next.notes.some(n=>n.id===next.split&&!n.deleted))next.split=undefined
+  for(const n of next.notes)if(!n.deleted&&restoreParents(n.body))merge?.ids.add(n.id)
+  const active=current(),selection=editor?.ed.state.selection,top=scroll.scrollTop
+  const keep=merge&&active&&!merge.ids.has(active.id)
   const state=merge?await native('mergeFolder',packet(next,merge.ids),{token:merge.token}):await native('save',packet(next),{replacing:true,adopt})
-  db=next;history.length=future.length=0;page='';prefs();go(db.last)
+  db=next;history.length=future.length=0;page='';prefs();go(keep?active.id:db.last)
+  if(keep&&editor&&selection){
+    editor.ed.commands.setTextSelection({from:selection.from,to:selection.to})
+    scroll.scrollTop=top
+  }
+  window.dispatchEvent(new Event('folio-rescan'))
   folderStatus(state);scheduleAlerts(db)
   if(db.split)await pane(db.split,'split')
   if(merge)toast(state.problem||'已合并，原版本可在设置中查看',!!state.problem)
@@ -824,6 +865,16 @@ function broken(n:Note){
   })
   return bad
 }
+function runFilter(q:string,name=q){
+  const rule=parseQuery(q)
+  if(!rule.patterns.length)return filterBy(name,n=>!!findNotes([n],rule).length)
+  const space=db
+  evaluate(live(),rule).then(found=>{
+    if(db!==space)return
+    const ids=new Set(found.map(row=>row.n.id))
+    filterBy(name,n=>ids.has(n.id))
+  }).catch(fail)
+}
 function organize(){
   const counts=new Map<string,number>()
   for(const n of live()){
@@ -844,15 +895,17 @@ function organize(){
     <div class="preset">${presets.map(([s,icon])=>`<button>${i(icon,15)}${s}</button>`).join('')}</div>
     <h4>已保存的搜索<button id="add-filter">${i('Plus',15)}新建</button></h4>
     ${saved.map(v=>`<div class="savedq"><button class="cut">${i('Search',15)} ${esc(v.name)}</button><button title="移除筛选">${i('X',14)}</button></div>`).join('')}
-    <h4>全部标签</h4>${values.map((v,j)=>`<button class="row" data-tagindex="${j}" title="${esc(v)}" style="padding-left:${10+Math.min(6,v.split('/').length-1)*18}px">${i('Hash',15)}<span class="cut">${esc(v.split('/').pop())}</span><small>${counts.get(v)}</small></button>`).join('')||'<p>在文档中输入 #旅行/京都，或点标题下方的标签图标。</p>'}`,'organizer')
+    <h4>全部标签<button id="combineTags">组合筛选</button></h4>${values.map((v,j)=>`<div class="tag-tools"><button class="row" data-tagindex="${j}" title="${esc(v)}" style="padding-left:${10+Math.min(6,v.split('/').length-1)*18}px">${i('Hash',15)}<span class="cut">${esc(v.split('/').pop())}</span><small>${counts.get(v)}</small></button><button data-manage-tag="${j}" aria-label="管理标签">${i(db.pinnedTags?.includes(v)?'Pin':'Ellipsis',15)}</button></div>`).join('')||'<p>在文档中输入 #旅行/京都，或点标题下方的标签图标。</p>'}`,'organizer')
   $$('.preset button',el).forEach((b,j)=>b.onclick=()=>filterBy(presets[j][0],presets[j][2]))
   $$('[data-tagindex]',el).forEach((b,j)=>b.onclick=()=>filterTag(values[j]))
+  $('#combineTags',el).onclick=()=>combineTags(desk,values,runFilter)
+  $$('[data-manage-tag]',el).forEach((b,j)=>b.onclick=()=>tagActions(desk,b,values[j],organize))
   $('#add-filter',el).onclick=()=>ask('保存关键词搜索','',q=>{
     if(q){db.filters=[...saved,{name:q,query:q,id:crypto.randomUUID()}];persist()}
     organize()
-  },'标题、正文或 #标签','保存')
+  },'例如 #发布 is:open due:week 或 regex:PR-\\d+','保存')
   $$('.savedq',el).forEach((row,j)=>{
-    $('button',row).onclick=()=>filterBy(saved[j].name,n=>searchText(n,saved[j].query))
+    $('button',row).onclick=()=>runFilter(saved[j].query,saved[j].name)
     $('button:last-child',row).onclick=()=>{db.filters=saved.filter(item=>item!==saved[j]);persist();organize()}
   })
 }

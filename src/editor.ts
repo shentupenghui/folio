@@ -23,7 +23,11 @@ import {mountBlocks} from './blocks'
 import {styleCard,cardView,colors} from './cards'
 import {schedule,planEditor} from './planner'
 
+import {collectionNode,pickCollection} from './embedded'
+import type {Desk} from './main'
 type Host={
+  desk?:Desk
+  moveBlocks?:(ids:string[])=>void
   converted?:()=>void,
   resolve?:(target:string,block:string)=>{target:string,block:string}
   template:(fn:(body:JSONContent[])=>void)=>void
@@ -67,6 +71,7 @@ const cmds:[string,Icon,string,string][]=[
   ['inlineMath','Type','行内公式','inline math latex'],['formula','Hash','独立公式','math latex'],
   ['diagram','Network','Mermaid 图表','diagram mermaid graph 流程图 时序图 ER'],
   ['whiteboard','Network','白板','whiteboard mind map flowchart 思维导图 流程图'],
+  ['collectionView','Table2','合集视图','collection database'],
   ['blocklink','Link','引用内容块','block link'],
 ]
 export function createEditor(note:Note,host:Host){
@@ -124,7 +129,7 @@ export function createEditor(note:Note,host:Host){
     element:$('#body'),content:note.body,
     extensions:[
     DateMention,StarterKit.configure({link:{openOnClick:false,defaultProtocol:'https'},heading:{levels:[1,2,3]}}),
-      CodePanel,Calculations,inlineMath,formula,Whiteboard,Diagram,
+      collectionNode(host.desk),CodePanel,Calculations,inlineMath,formula,Whiteboard,Diagram,
       TaskList,TaskItem.configure({nested:true}),TableKit.configure({table:{resizable:true,cellMinWidth:56}}),
       ...groupTypes,schedule,PDFRef,Highlight.configure({multicolor:true}),picture.configure({allowBase64:true}),Attachment.configure({openPDF}),SiteCard,card,internal,Markdown,
       Placeholder.configure({placeholder:({node})=>node.type.name==='paragraph'?'输入文字，或按 / 插入内容块':'',showOnlyCurrent:true,includeChildren:false})
@@ -214,6 +219,16 @@ export function createEditor(note:Note,host:Host){
     onSelectionUpdate:()=>{requestAnimationFrame(floating);if(activeSlash)requestAnimationFrame(updateSlash)},
     onBlur:()=>{tools.hidden=true},
   })
+  // A checkbox toggles its DOM state before Tiptap dispatches the transaction.
+  // If the guard restores an identical document, ProseMirror need not redraw it.
+  ed.view.dom.addEventListener('click',event=>{
+    const box=event.target
+    if(!(box instanceof HTMLInputElement)||box.type!=='checkbox'||!box.checked)return
+    if(box.closest('li[data-checked]')?.querySelector('li[data-checked="false"]')){
+      event.preventDefault()
+      toast('请先完成或取消所有子任务')
+    }
+  },true)
   ed.registerPlugin(new Plugin<DecorationSet>({
     key:highlights,
     state:{
@@ -297,6 +312,7 @@ export function createEditor(note:Note,host:Host){
       case 'inlineMath':case 'formula':return editMath(key==='formula','',latex=>insertMedia({type:key,attrs:{latex}}))
       case 'diagram':return editDiagram('',source=>{if(!ed.isDestroyed)insertMedia({type:'diagram',attrs:{source}})})
       case 'whiteboard':return editBoard(null,scene=>insertMedia({type:key,attrs:{scene}}))
+      case 'collectionView':return host.desk?pickCollection(host.desk,insertMedia):toast('请在主窗口插入合集视图')
       case 'table':return c.insertTable({rows:3,cols:3,withHeaderRow:true}).run()
       case 'hr':return c.setHorizontalRule().run()
       case 'motif':return c.insertContent({type:'horizontalRule',attrs:{motif:'stars'}}).run()
@@ -363,7 +379,7 @@ export function createEditor(note:Note,host:Host){
     }
     highlight()
   }
-  const unmount=mountBlocks(ed,{id:note.id,child:host.child,converted:host.converted,card:pos=>styleCard(ed,pos,pickImage)},updateSlash)
+  const unmount=mountBlocks(ed,{moveBlocks:host.moveBlocks,id:note.id,child:host.child,converted:host.converted,card:pos=>styleCard(ed,pos,pickImage)},updateSlash)
   const stopPreview=previewLinks(ed.view.dom,host.get)
   ed.view.dom.oncontextmenu=e=>{
     const task=(e.target as Element).closest<HTMLElement>('li[data-checked]')

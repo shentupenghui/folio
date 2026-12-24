@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [产品介绍](PRODUCT.md) · [使用指南](GUIDE.md) · [多平台计划](ROADMAP.md)
 
-本页描述 1.14 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
+本页描述 1.15 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
 
 ## 获取和构建
 
@@ -86,6 +86,29 @@ bash build.sh
 - `bundle.mjs` 将 KaTeX 的 WOFF2 字体嵌入本地 CSS，并生成第三方声明。离线网页使用标签及属性允许列表，拒绝脚本，引用的本地图片经 Swift 校验路径并编码。导出不会自动嵌入普通文件或其他笔记的正文。CSV 带 UTF-8 BOM，文本中可能被表格软件解释为公式的前缀会转义。
 - 测试模式下 `exportHTML`、`exportCSV` 的原生处理器写入隔离目录并读回内容供断言。复制代码用测试内存模拟剪贴板。界面验证没有请求真实通知或读取用户的系统提醒事项。
 
+## 1.15 实现说明
+
+[使用场景与验证记录](FEATURES-1.15.md)覆盖任务树、跨文档整理、文件夹检查和导出。工作区仍为版本 1，分文件目录仍为格式 2。
+
+### 任务一致性
+
+- [taskTree.ts](../src/taskTree.ts) 的 `hasPendingChild` 递归检查所有下级。无论筛选或折叠隐藏了多少项，只要还有未完成的下级，禁止把父项标为结束。`restoreParents` 由底向上清除无效结束状态，保留原计划、关联和重复任务派生标记，避免重新生成同一轮任务。载入时只保存实际修复的活动文档，保留修改时间。
+- [planner.ts](../src/planner.ts) 将正文中的变更按文档位置逆序处理，把新生成的重复项也纳入上层检查。独立任务列表、日历、日记和提醒共用同一判断。整组复制使用新标识，详情见 [taskReview.ts](../src/taskReview.ts)。
+- [today.ts](../src/today.ts) 复用任务树筛选与排序。`todayOrder` 只记录展示顺序。`deadline` 分组按真实截止日期取未来任务。过去和未来的日历仍按日期精确匹配。当天清单按本地日历日滚动，日记和日历长清单先显示 24 项，批量操作取完整待办数组。
+- [transfers.ts](../src/transfers.ts) 统一移动任务树与选中的顶层块，处理目标已有相同标识、更新传入引用、记录旧位置和校验撤销前的文档快照。
+
+### 文件夹发现与合入
+
+[Portable.swift](../mac/Portable.swift) 的 `FolderProbe` 在串行后台队列观察当前根目录、文档、回收站、合集和媒体子目录。扫描按路径检查 JSON 文件的元数据，复用未变化文件的摘要，发现差异后完整检查目录和引用附件。缓存仅用于提醒，不能作为写入依据。原生回调只通知主窗口复查，不传入外部脚本。前台恢复、唤醒和 45 秒定时检查覆盖失效监听和文件原地修改。
+
+[conflicts.ts](../src/conflicts.ts) 合并短时间内的事件。应用时再次验证预览令牌、SQLite 内容和文件夹快照。涉及删除时必须明确选择。合入成功后重新载入链接和检索数据，重算系统提醒。如果原文不在变更集合中，恢复选区和滚动位置。传输和远端账号仍由用户的文件同步工具处理。
+
+### 多条件检索、合集和导出
+
+- [searchRules.ts](../src/searchRules.ts) 同时供 ⌘K 和已保存条件使用。常规查询同步筛选，正则在临时 Worker 中运行，1.5 秒后终止。正文标签沿格式边界解析，跳过代码和链接。侧边栏使用 `pinnedTags`。
+- [embedded.ts](../src/embedded.ts) 的 `collectionView` 只保存 `collection` 和 `viewId` 两个引用以及自身块标识。空视图标识跟随当前视图。普通合集和嵌入视图复用 [collections.ts](../src/collections.ts) 的 `dataset`。计算和排序使用原始数值，`format` 仅改变展示。`calculation` 控制非空计数、求和及平均。
+- [frontmatter.ts](../src/frontmatter.ts) 将 YAML 属性写成 JSON 兼容的流式序列，保留同名字段和原始类型。批量导出沿用资源相对路径。纸张尺寸同时影响 [print.ts](../src/print.ts) 的分割位置和 [Render.swift](../mac/Render.swift) 的输出介质框，页码使用 Core Text 绘制。
+
 ## 1.14 实现说明
 
 [新版功能与验证](FEATURES-1.14.md)列出使用方式和边界。主窗口负责处理来自系统的动作，独立窗口只通过消息桥提交内容。通知回调先核对目标块与提醒时刻，再走现有编辑器事务或任务树完成逻辑。不要通过系统回调直接改库。
@@ -122,13 +145,15 @@ bash build.sh
 从仓库根目录执行。先完成构建。图形界面测试需要已登录的 macOS 桌面会话。Swift 存储测试会创建临时资料库。
 
 ```sh
-./build/折页.app/Contents/MacOS/Folio --self-test
+node tests/rules.mjs
+./build/折页.app/Contents/MacOS/Folio --self-test --measure-frames
 
 bash tests/storage.sh
 ```
 
 | 用例 | 检查内容 |
 | --- | --- |
+| [rules.mjs](../tests/rules.mjs) | 离线运行，覆盖日期边界、跨重启手动排序、旧父任务修复和富文本标签 |
 | [smoke.js](../tests/smoke.js) | 使用临时数据和真实 WebKit 消息桥测试编辑、任务、日历、导出、窗口、备份和重载。成功时包含 `PASS reload from disk` |
 | [Database.swift](../tests/Database.swift) | 迁移、事务回滚、并发写入、版本、检索和媒体恢复 |
 | [FolderTests.swift](../tests/FolderTests.swift) | 单篇写入、回收站、资料夹切换、外部冲突、迁移和中断恢复 |
@@ -146,7 +171,7 @@ node tests/benchmark.mjs
 ./build/PlannerBench.app/Contents/MacOS/Folio --self-test --measure-frames
 ```
 
-脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`extra` 包含打开日记、确认跨文档移动和撤销。`frames` 为动画回调间隔，窗口被遮挡时会记录 `occluded`。`search` 记录打开快速搜索、输入中文查询、等待索引返回到首批命中完成布局的耗时。详见[1.13 验证与限制](FEATURES-1.13.md)、[1.12 新功能与验证](FEATURES-1.12.md)、[1.11 验证记录](TASKS-1.11.md)和[1.10 性能报告](../Planner-1.10.md)。
+脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`extra` 包含打开日记、确认跨文档移动和撤销。`frames` 为动画回调间隔，窗口被遮挡时会记录 `occluded`。`search` 记录打开快速搜索、输入中文查询、等待索引返回到首批命中完成布局的耗时。`folder` 核对后台发现的模拟外部修改数，并在扫描期间输入、切换任务和日期，验证保存并重载后的正文。详见[1.15 验证记录](FEATURES-1.15.md)、[1.13 验证与限制](FEATURES-1.13.md)、[1.12 新功能与验证](FEATURES-1.12.md)、[1.11 验证记录](TASKS-1.11.md)和[1.10 性能报告](../Planner-1.10.md)。
 
 ## 打包检查
 

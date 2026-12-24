@@ -1,10 +1,11 @@
 {
   "name": "folio-mac",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "bash build.sh",
+    "test:rules": "node tests/rules.mjs",
     "check": "tsc --noEmit",
     "web": "node bundle.mjs"
   },

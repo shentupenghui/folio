@@ -166,11 +166,20 @@ import Foundation
         precondition(written==expectedBlocks && exists("collections/projects.json"))
         print("PASS portable formulas, scene, block and standalone reminders, repeat pattern, views and relations")
 
+        let probe=FolderProbe()
+        let base=try object(Data(contentsOf:store.root.appendingPathComponent("FolderState.json")))["files"] as! [String:String]
+        let same=try probe.scan(folder.dir,base:base)
+        precondition(same.isEmpty)
         let changeA=try change("a","本机未同步")
         let originalA=try bytes("documents/a.json")
         let rawPatch=String(decoding:try canonical(changeA),as:UTF8.self)
         try store.save(rawPatch)
+        try Data("partial".utf8).write(to:file("documents/a.json"))
+        do{_=try probe.scan(folder.dir,base:base);fatalError("accepted incomplete sync")}catch{}
         try a.write(to:file("documents/a.json"))
+        let changed=try probe.scan(folder.dir,base:base)
+        precondition(changed["updated"] as? Int==1)
+        print("PASS read-only discovery, partial sync and external note edits")
         folder.update(patch:rawPatch)
         let other=try bytes("documents/a.json")
         precondition(!folder.problem.isEmpty && other==a)

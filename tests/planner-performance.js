@@ -131,5 +131,34 @@ async function benchmarkPlanner(){
   const search={median:searches[9],p95:searches[18],max:searches[19]}
   window.doCommand('today')
   if(!await window.flushNotes())throw new Error('Planner test failed to save')
-  return {standard,large,extra,frames,search}
+  // Simulate an external sync while the current editor is accepting input.
+  const post=(action,value='')=>window.webkit.messageHandlers.folio.postMessage({action,value})
+  const before=JSON.parse(await post('load'))
+  const targets=before.notes.filter(n=>n.title.startsWith('周计划 ')).slice(0,12)
+  if(targets.length!==12)throw Error('Missing folder benchmark fixtures')
+  await post('scanFolder')
+  await Promise.all(targets.map(n=>post('testConflict',n.id)))
+  const expand=find('.day-list .more-agenda')
+  if(!expand||document.querySelectorAll('.day-list > .day-entry').length!==24)throw Error('Unbounded daily rendering')
+  expand.click()
+  if(document.querySelectorAll('.day-list > .day-entry').length<400)throw Error('Missing rolled tasks')
+  press('.day-list .more-agenda')
+  const scan=post('scanFolder')
+  const editor=find('#body .tiptap')
+  editor.focus()
+  const typed='目录变化时继续输入'
+  if(!document.execCommand('insertText',false,typed)||!editor.innerText.includes(typed))throw Error('Concurrent typing failed')
+  // Finish the input event before dispatching the next independent button click.
+  // WebKit delivers the editor mutation observer at the microtask checkpoint.
+  await Promise.resolve()
+  openTasks()
+  press('[data-cmd=todayTasks]')
+  openCal()
+  press('.dates button:not(.outside)[data-day$="02"]')
+  const detected=await scan
+  if(detected.updated!==12)throw Error('External changes missed')
+  window.doCommand('today')
+  const persisted=await window.flushNotes()&&JSON.parse(await post('load')).notes.find(n=>n.id===before.last)
+  if(!persisted||!JSON.stringify(persisted.body).includes(typed)||!find('#body .tiptap').innerText.includes(typed))throw Error('Lost typing during scan')
+  return {standard,large,extra,frames,search,folder:detected.updated}
 }

@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import WebKit
 import UniformTypeIdentifiers
 
@@ -314,6 +315,11 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                 else if ready{portable.update(patch:replacing ? nil:raw)}
                 folderBackup.changed()
                 reply(portable.status,nil)
+            case "scanFolder":
+                guard source===web else{throw StorageError("请在主窗口检查文件夹。")}
+                portable.scanChanges(changed:{ [weak self] in
+                    self?.web.evaluateJavaScript("window.folioFolderEvent?.()",completionHandler:nil)
+                },reply:{result in reply(result,nil)})
             case "compareFolder","mergeFolder","recoveryDir":
                 guard source===web else{throw StorageError("请从主窗口处理文件夹冲突。")}
                 if action=="recoveryDir"{
@@ -453,6 +459,9 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                     } catch { reply(nil,error.localizedDescription) }
                 }
             case "error": if testing { print(raw); exit(1) }; reply(true,nil)
+            case "testPage" where testing:
+                guard let file=PDFDocument(url:store.root.appendingPathComponent("print.pdf")),let first=file.page(at:0) else{throw StorageError("PDF missing")}
+                reply(["width":first.bounds(for:.mediaBox).width,"text":first.string ?? "","count":file.pageCount],nil)
             case "testPDF" where testing:
                 try research.checkPDF(raw,reply)
 

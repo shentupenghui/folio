@@ -7,7 +7,7 @@ import { $, btn, ask, menu, toast, native, type Item, type Anchor } from './ui'
 import {remindBlock} from './reminders'
 import {textOf,identify,doc,uid,type Note} from './model'
 
-type Host={converted?:()=>void,id:string,child:(title:string,body?:JSONContent)=>Note,card:(pos:number)=>void}
+type Host={moveBlocks?:(ids:string[])=>void,converted?:()=>void,id:string,child:(title:string,body?:JSONContent)=>Note,card:(pos:number)=>void}
 type Row={pos:number,el:HTMLElement,node:PNode,id:string}
 export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
   const handle=$('#handle'),scroll=$('#scroll'),line=$('#line'),bar=$('#selection')
@@ -26,7 +26,7 @@ export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
   function paint(){
     const count=get().size
     bar.hidden=!count
-    if(count)bar.innerHTML=`<b>已选 ${count} 块</b>${btn('ArrowUp','up','整体上移',16)}${btn('ArrowDown','down','整体下移',16)}${btn('Copy','dup','复制选中块',16)}<button data-cmd="fold">组合折叠</button><button data-cmd="convert">转为子页面</button>${btn('Trash2','delete','删除选中块',16)}${btn('X','clear','取消选择',16)}`
+    if(count)bar.innerHTML=`<b>已选 ${count} 块</b>${btn('ArrowUp','up','整体上移',16)}${btn('ArrowDown','down','整体下移',16)}${btn('Copy','dup','复制选中块',16)}${host.moveBlocks?btn('FolderInput','moveBlocks','移动到已有文档',16):''}<button data-cmd="fold">组合折叠</button><button data-cmd="convert">转为子页面</button>${btn('Trash2','delete','删除选中块',16)}${btn('X','clear','取消选择',16)}`
   }
   ed.registerPlugin(new Plugin<Set<string>>({
     key,
@@ -72,6 +72,7 @@ export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
     const nodes=rows.map(b=>b.node)
     const combine=(replacement:PNode[])=>apply(source.flatMap(b=>b.id===first.id?replacement:targets.has(b.id)?[]:[b.node]))
     if(op==='select'){anchor=first.id;select([first.id]);return}
+    if(op==='moveBlocks')return host.moveBlocks?.(rows.map(r=>r.id))
     if(op==='delete')return combine([])
     if(op==='dup'){
       const body=identify(doc(...nodes.map(n=>n.toJSON())),true)
@@ -140,6 +141,7 @@ export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
       ['ChevronsUpDown','组合为折叠块',item('fold')],
       ['TextQuote','组合为提示框',item('callout')],
       ['FilePlus2','转为子页面',item('convert')],null,
+      host.moveBlocks?['FolderInput','移动到已有文档…',item('moveBlocks')]:null,
       ['Copy','复制内容块',item('dup')],
       ['Trash2','删除内容块',item('delete'),'','red']
     ])

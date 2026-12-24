@@ -1,6 +1,6 @@
 import type {JSONContent} from '@tiptap/core'
 import type {Desk} from './main'
-import {identify,uid,visit,type Note,type Workspace} from './model'
+import {identify,uid,visit,p,type Note,type Workspace} from './model'
 import {getBlock} from './knowledge'
 import {$,toast} from './ui'
 
@@ -50,7 +50,11 @@ export function revision(d:Desk){
         [...after].some(([n,value])=>!db.notes.includes(n)||JSON.stringify(n)!==value))return toast('相关文档已更改，无法安全撤销',true)
       for(const [n,value] of before){
         if(value===null)db.notes=db.notes.filter(v=>v!==n)
-        else Object.assign(n,JSON.parse(value))
+        else {
+          const original=JSON.parse(value)
+          for(const key of Object.keys(n) as (keyof Note)[])if(!(key in original))delete n[key]
+          Object.assign(n,original)
+        }
         d.persist(n,false)
       }
       db.blockMoves=JSON.parse(moves);d.persist()
@@ -74,7 +78,7 @@ export function relocation(d:Desk,to:Note,created=false){
       changes.set(n.id+':'+old,{target:to.id,block:b.attrs.bid})
     })
   }
-  function finish(){
+  function finish(message='已移动任务和子任务'){
     identify(to.body)
     if(changes.size){
       const map=d.db.blockMoves??={}
@@ -88,7 +92,37 @@ export function relocation(d:Desk,to:Note,created=false){
         if(loc){rev.track(n);Object.assign(b.attrs,loc)}
       })
     }
-    rev.commit('已移动任务和子任务')
+    rev.commit(message)
   }
   return {prepare,finish}
+}
+
+export function moveBlocks(d:Desk,source:Note,ids:string[],choose:(done:(dest:Note)=>void)=>void){
+  const editor=d.ed,initial=editor?.state.doc
+  if(!editor||!initial)return
+  const selected=new Set(ids)
+  choose(dest=>{
+    if(editor.isDestroyed||editor.state.doc!==initial||source!==d.current()||dest!==d.get(dest.id)||dest===source)
+      return toast('文档已变化，请重新选择',true)
+    const content=editor.getJSON().content||[]
+    const rows=content.filter(b=>selected.has(b.attrs?.bid))
+    if(rows.length!==ids.length||selected.size!==ids.length||!ids.every(Boolean))return toast('请重新选择完整内容块',true)
+    if(rows.some(b=>b.type==='pageCard'&&b.attrs?.target===dest.id))return toast('不能把页面卡片移入它自身',true)
+    const change=relocation(d,dest)
+    const keep=content.filter(b=>!selected.has(b.attrs?.bid))
+    for(const row of rows){
+      change.prepare(source,row)
+      visit(row,b=>{
+        const src=b.attrs?.src
+        if(src&&source.annotations?.[src]){
+          const target=dest.annotations??={}
+          target[src]??=structuredClone(source.annotations[src])
+        }
+      })
+    }
+    source.body=identify({type:'doc',content:keep.length?keep:[p()]})
+    dest.body.content!.push(...rows)
+    change.finish('已移动 '+rows.length+' 个内容块')
+    d.render()
+  })
 }

@@ -25,6 +25,33 @@ export function isTaskInbox(n:Note){
   return !!n.taskInbox||!!(n.inbox&&n.body.content?.[0]?.type==='taskList'&&n.body.content.every(b=>['taskList','attachment','image'].includes(b.type||'')))
 }
 export const completed=(t:Task)=>!!t.block.attrs?.checked
+// An open descendant keeps every containing task open, including through
+// folds, callouts and other non-task wrappers.
+export function hasPendingChild(block:Block):boolean{
+  return !!block.content?.some(b=>(b.type==='taskItem'&&!b.attrs?.checked)||hasPendingChild(b))
+}
+export function restoreParents(root:Block){
+  let restored=0
+  function walk(b:Block):boolean{
+    let open=false
+    for(const child of b.content||[])if(walk(child))open=true
+    if(b.type!=='taskItem')return open
+    if(open&&b.attrs?.checked){
+      b.attrs.checked=false
+      const todo={...meta(b)}
+      delete todo.finishedAt;delete todo.cancelled
+      b.attrs.todo=todo
+      restored++
+    }
+    return !b.attrs?.checked
+  }
+  walk(root)
+  return restored
+}
+export function deepestFirst(items:Task[]){
+  const depth=(t:Task)=>{let level=0;for(let a=t.parent;a;a=a.parent)level++;return level}
+  return items.slice().sort((a,b)=>depth(b)-depth(a))
+}
 export const planned=(t:Task)=>info(t.block).day||info(t.block).due||''
 export function setMeta(b:Block,delta:TaskMeta){
   b.attrs={...b.attrs,todo:{...meta(b),...delta}}
@@ -103,35 +130,40 @@ export function moveTask(t:Task,target:Task,where:Placement){
     if(!body.length)body.push(identify(p()))
   }
   if(t.n!==target.n)identify(target.n.body)
+  restoreParents(target.n.body)
   return true
 }
 
 export const tabs={pending:'待完成',taskInbox:'收件箱',todayTasks:'今天',laterTasks:'即将到来',lateTasks:'已逾期',completed:'已完成'}
 export type Tab=keyof typeof tabs
-export const grouping={doc:'文档',date:'日期',tag:'标签',none:'不分组'}
+export const grouping={doc:'文档',date:'计划日期',deadline:'截止日期',tag:'标签',none:'不分组'}
 export const sorting={manual:'手动顺序',finished:'完成时间',day:'计划日期',due:'截止日期',title:'标题',updated:'最近修改'}
 export type Options={group:keyof typeof grouping,sort:keyof typeof sorting,tag:string,query:string,pinned:boolean,showDone:boolean}
 export const defaults:Options={group:'doc',sort:'manual',tag:'',query:'',pinned:false,showDone:false}
-export function matches(t:Task,tab:Tab,today:string){
+export function todayPending(t:Task,today:string){
+  const {day,due}=info(t.block)
+  return !completed(t)&&!!((day&&day<=today)||(due&&due<=today))
+}
+export function matches(t:Task,tab:Tab,today:string,group:Options['group']='date'){
   if(completed(t))return tab==='completed'
   const date=planned(t)
   switch(tab){
     case 'pending':return true
     case 'taskInbox':return isTaskInbox(t.n)
-    case 'todayTasks':return !!date&&date<=today
-    case 'laterTasks':return date>today
+    case 'todayTasks':return todayPending(t,today)
+    case 'laterTasks':return group==='deadline'?(info(t.block).due||'')>today:group==='doc'?date>today||(info(t.block).due||'')>today:date>today
     case 'lateTasks':return (info(t.block).due||'9999')<today
     default:return false
   }
 }
-export function counts(tasks:Task[],today:string){
+export function counts(tasks:Task[],today:string,group?:Options['group']){
   const result={pending:0,taskInbox:0,todayTasks:0,laterTasks:0,lateTasks:0,completed:0}
   for(const t of tasks){
     if(completed(t)){result.completed++;continue}
     result.pending++
     if(isTaskInbox(t.n))result.taskInbox++
-    const day=planned(t)
-    if(day)day<=today?result.todayTasks++:result.laterTasks++
+    if(todayPending(t,today))result.todayTasks++
+    if(matches(t,'laterTasks',today,group))result.laterTasks++
     if((info(t.block).due||'9999')<today)result.lateTasks++
   }
   return result
@@ -151,7 +183,7 @@ export function visibleRows(tasks:Task[],tab:Tab,opt:Options,collapsed:Set<strin
   const children=new Map<Task,Task[]>()
   const raised=new Set<Task>()
   for(const t of tasks){
-    if(!matches(t,tab,today)&&!(opt.showDone&&completed(t)&&(tab==='pending'||(tab==='taskInbox'&&isTaskInbox(t.n)))))continue
+    if(!matches(t,tab,today,opt.group)&&!(opt.showDone&&completed(t)&&(tab==='pending'||(tab==='taskInbox'&&isTaskInbox(t.n)))))continue
     if(opt.pinned&&!meta(t.block).pin)continue
     const tags=opt.tag||opt.group==='tag'||query?taskTags(t):[]
     if(opt.tag&&!tags.includes(opt.tag))continue
@@ -159,6 +191,7 @@ export function visibleRows(tasks:Task[],tab:Tab,opt:Options,collapsed:Set<strin
     let key=isTaskInbox(t.n)?'@inbox':t.n.id,title=isTaskInbox(t.n)?'任务收件箱':nameOf(t.n)
     if(opt.group==='none'){key='*';title='全部任务'}
     if(opt.group==='date'){const at=meta(t.block).finishedAt,day=tab==='completed'?(at?dayKey(new Date(at)):'时间未知'):planned(t);key='date:'+day;title=day===today?'今天':day||'未安排'}
+    if(opt.group==='deadline'){const due=info(t.block).due;key='due:'+(due||'');title=due||'无截止日'}
     if(opt.group==='tag'){const tag=opt.tag||tags[0];key='tag:'+(tag||'');title=tag?'#'+tag:'无标签'}
     owners.set(t,key)
     if(tab!=='completed'&&t.parent&&owners.get(t.parent)===key){
@@ -175,7 +208,9 @@ export function visibleRows(tasks:Task[],tab:Tab,opt:Options,collapsed:Set<strin
     }
   }
   const rank=(t:Task)=>opt.sort==='due'?info(t.block).due||'9999':opt.sort==='day'?planned(t)||'9999':''
+  const daily=tab==='todayTasks'&&opt.sort==='manual'&&order?.length?new Map(order.map((key,j)=>[key,j])):undefined
   const sort=(a:Task,b:Task)=>{
+    if(daily)return (daily.get(a.key)??Infinity)-(daily.get(b.key)??Infinity)||0
     const pin=Number(raised.has(b))-Number(raised.has(a))
     if(pin)return pin
     if(opt.sort==='finished')return (meta(b.block).finishedAt||0)-(meta(a.block).finishedAt||0)
@@ -185,12 +220,12 @@ export function visibleRows(tasks:Task[],tab:Tab,opt:Options,collapsed:Set<strin
     return x===y?0:x<y?-1:1
   }
   const ordered=[...groups.entries()]
-  if(order?.length&&opt.sort==='manual'&&groups.has('@inbox')){
+  if(tab!=='todayTasks'&&order?.length&&opt.sort==='manual'&&groups.has('@inbox')){
     const rank=new Map(order.map((key,j)=>[key,j]))
     groups.get('@inbox')!.items.sort((a,b)=>(rank.get(a.key)??-1)-(rank.get(b.key)??-1))
   }
   for(const [,g] of ordered)g.items.sort(sort)
-  ordered.sort(([a,g],[b,h])=>opt.group==='date'?(tab==='completed'?-1:1)*(a.slice(5)||'9999').localeCompare(b.slice(5)||'9999'):sort(g.items[0],h.items[0]))
+  ordered.sort(([a,g],[b,h])=>opt.group==='deadline'?(a.slice(4)||'9999').localeCompare(b.slice(4)||'9999'):opt.group==='date'?(tab==='completed'?-1:1)*(a.slice(5)||'9999').localeCompare(b.slice(5)||'9999'):sort(g.items[0],h.items[0]))
   const rows:Row[]=[]
   for(const [group,g] of ordered){
     function add(t:Task,depth:number){

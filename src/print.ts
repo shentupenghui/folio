@@ -1,4 +1,4 @@
-import {$,$$,esc,native,toast} from './ui'
+import {$,$$,esc,native,toast,modal,dismiss,fail} from './ui'
 import {waitForDiagrams} from './diagram'
 import {nameOf,type Note} from './model'
 
@@ -9,6 +9,9 @@ function snapshot(n:Note){
   $('#title',article).replaceWith(heading)
   $$('#custom,.meta,.daytasks,.backlinks,.ib,#cover button,.ProseMirror-separator,.ProseMirror-trailingBreak+.widget',article).forEach(b=>b.remove())
   $$('[contenteditable]',article).forEach(v=>v.removeAttribute('contenteditable'))
+  $$('.embedded-set [data-properties]',article).forEach(el=>el.remove())
+  $$('.embedded-set button',article).forEach(el=>{const label=document.createElement('strong');label.textContent=el.textContent;el.replaceWith(label)})
+  $$('.embedded-set',article).forEach(el=>el.classList.add('static-set'))
   $$('.is-empty,.match,.selected-block,.ProseMirror-selectednode',article).forEach(v=>v.classList.remove('is-empty','match','selected-block','ProseMirror-selectednode'))
   $$('.fold-body',article).forEach(el=>el.hidden=false)
   $$('.tiptap li[data-checked] label',article).forEach(el=>el.textContent=el.parentElement?.dataset.checked==='true'?'☑':'☐')
@@ -21,7 +24,20 @@ function snapshot(n:Note){
   return article
 }
 
-export async function printDoc(n:Note,format:'png'|'pdf',batchPath=''){
+const papers={A4:[595.28,841.89],Letter:[612,792],A5:[419.53,595.28]}
+export const paperControls=`<div class="paper-options"><label>纸张<select id="paperSize">${Object.keys(papers).map(s=>`<option>${s}</option>`).join('')}</select></label><label>底部页码<input type="checkbox" id="pageNumbers"></label></div>`
+export function paperSettings(root:HTMLElement){
+  return {paper:$<HTMLSelectElement>('#paperSize',root).value as keyof typeof papers,numbers:$<HTMLInputElement>('#pageNumbers',root).checked}
+}
+export function pdfOptions(n:Note){
+  const root=modal(`<h2>导出分页 PDF</h2>${paperControls}<footer><button data-cmd="cancel">取消</button><button class="primary">导出…</button></footer>`,'arrange')
+  $('.primary',root).onclick=()=>{
+    const options=paperSettings(root)
+    dismiss()
+    return printDoc(n,'pdf','',options).catch(fail)
+  }
+}
+export async function printDoc(n:Note,format:'png'|'pdf',batchPath='',options:ReturnType<typeof paperSettings>={paper:'A4',numbers:false}){
   if($('#print'))throw Error('已有导出任务')
   await waitForDiagrams()
   const elem=document.createElement('div')
@@ -49,7 +65,8 @@ export async function printDoc(n:Note,format:'png'|'pdf',batchPath=''){
       range.selectNodeContents(walker.currentNode)
       for(const r of range.getClientRects())add(r)
     }
-    const limit=Math.floor(width*(841.89-57)/595.28)
+    const [pw,ph]=papers[options.paper]
+    const limit=Math.floor(width*(ph-57)/pw)
     let start=0
     while(height-start>limit){
       let end=start+limit
@@ -57,7 +74,7 @@ export async function printDoc(n:Note,format:'png'|'pdf',batchPath=''){
       cuts.push(end);start=end
     }
     cuts.push(height)
-    if(await native('renderDocument',format,{name:nameOf(n),width,height,cuts,batchPath})&&!batchPath)toast(format==='pdf'?'已导出 '+(cuts.length-1)+' 页 PDF':'已导出 PNG 长图')
+    if(await native('renderDocument',format,{name:nameOf(n),width,height,cuts,batchPath,...options})&&!batchPath)toast(format==='pdf'?'已导出 '+(cuts.length-1)+' 页 PDF':'已导出 PNG 长图')
   }finally{document.body.classList.remove('printing');elem.remove()}
 }
 

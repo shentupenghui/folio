@@ -2,8 +2,12 @@ import {Extension,type JSONContent} from '@tiptap/core'
 import {Plugin} from '@tiptap/pm/state'
 import {alertAt,dueKey} from './dueReminder'
 import {dailyEvents} from './calendar'
-import {taskBlock} from './taskTree'
-import {$,$$,ask,esc,i} from './ui'
+import {agendaDrag,dailyList,dateHint} from './today'
+import {cancelTasks} from './projectTasks'
+import {revision} from './transfers'
+import {batchPlan} from './taskActions'
+import {hasPendingChild,deepestFirst,taskBlock} from './taskTree'
+import {$,$$,ask,esc,i,toast,menu,confirmAction} from './ui'
 import {dayKey,identify,visit} from './model'
 import type {Desk} from './main'
 import {openTaskPicker} from './taskPicker'
@@ -62,28 +66,41 @@ export const schedule=Extension.create({
       if(!steps.some(s=>s.docChanged))return null
       const unchecked=new Set<string>(),checked=new Set<string>()
       old.doc.descendants(node=>{if(node.type.name==='taskItem'&&node.attrs.bid)(node.attrs.checked?checked:unchecked).add(node.attrs.bid)})
-      const tr=state.tr
-      state.doc.descendants((node,pos)=>{
-        if(node.type.name!=='taskItem')return
-        const done=node.attrs.checked
-        if(!(done?unchecked:checked).has(node.attrs.bid))return
-        const todo={...node.attrs.todo}
+      const tr=state.tr,positions:number[]=[]
+      state.doc.descendants((node,pos)=>{if(node.type.name==='taskItem')positions.push(pos)})
+      let blocked=false
+      // Apply children first. A repeating child can insert a new open sibling.
+      for(const pos of positions.reverse()){
+        const at=tr.mapping.map(pos),node=tr.doc.nodeAt(at)!
+        const done=node.attrs.checked,todo={...node.attrs.todo}
+        if(done&&node.childCount>1&&hasPendingChild(node.toJSON())){
+          tr.setNodeAttribute(at,'checked',false)
+          delete todo.cancelled;delete todo.finishedAt
+          tr.setNodeAttribute(at,'todo',todo)
+          blocked=true
+          continue
+        }
+        if(!(done?unchecked:checked).has(node.attrs.bid))continue
         if(done)todo.finishedAt=Date.now()
         else {delete todo.cancelled;delete todo.finishedAt}
-        tr.setNodeAttribute(tr.mapping.map(pos),'todo',todo)
-        if(!done)return
-        const next=successor(node.toJSON())
-        if(!next)return
-        tr.setNodeAttribute(tr.mapping.map(pos),'plan',{...node.attrs.plan,spawned:true})
-        tr.insert(tr.mapping.map(pos+node.nodeSize),state.schema.nodeFromJSON(next))
-        return false
-      })
+        tr.setNodeAttribute(at,'todo',todo)
+        if(!done)continue
+        const next=successor(tr.doc.nodeAt(at)!.toJSON())
+        if(!next)continue
+        tr.setNodeAttribute(at,'plan',{...node.attrs.plan,spawned:true})
+        tr.insert(at+node.nodeSize,state.schema.nodeFromJSON(next))
+      }
+      if(blocked)toast('还有未完成的子任务，已保留上层任务')
       return tr.steps.length?tr:null
     }})]
   }
 })
 function toggle(t:Task){
   const b=t.block
+  if(!b.attrs?.checked&&hasPendingChild(b)){
+    toast('请先完成或取消所有子任务')
+    return false
+  }
   b.attrs={...b.attrs,checked:!b.attrs?.checked}
   const todo={...meta(b)}
   if(b.attrs.checked)todo.finishedAt=Date.now()
@@ -95,6 +112,7 @@ function toggle(t:Task){
     const list=t.list.content!
     list.splice(list.indexOf(b)+1,0,next)
   }
+  return true
 }
 export function planEditor(doc:string,b:JSONContent,update:(a:Plan)=>void){
   openTaskPicker(label(b),info(b),plans,update,false,dueKey(doc,b.attrs?.bid))
@@ -117,10 +135,6 @@ export function scheduleButton(t:Task,index:number,today:string){
   return `<button data-plan="${index}" class="plan-link ${parts.length?'scheduled':''} ${due?'overdue':''}"
     title="${esc(full||'安排日期与提醒')}" aria-label="${esc(full||'安排日期与提醒')}">${parts.length?parts.map(([icon,text])=>`<span>${icon}${esc(text)}</span>`).join(''):i('CalendarDays',15)+'<span>安排</span>'}</button>`
 }
-export function onDate(t:Task,date:string){
-  const plan=info(t.block)
-  return plan.day===date||plan.due===date
-}
 export {toggle}
 
 let dayTimer=0
@@ -137,22 +151,45 @@ export function dayTasks(d:Desk,date:string,delay=false){
     void dailyEvents(d,date,$('.daytasks .meetings'))
   }
   const list=$('.day-list'),open=!!$('details[open]',list)
-  const all=d.tasks().filter(t=>onDate(t,date))
+  const all=dailyList(d.db,d.tasks(),date)
   const done=all.filter(t=>t.block.attrs?.checked)
+  const count=all.length-done.length,expanded=list.dataset.expanded==='true'
+  const limit=expanded?count:Math.min(count,24)
   function row(t:Task,j:number){
-    const a=info(t.block),name=[trail(t),label(t.block)].filter(Boolean).join(' › ')
+    const name=[trail(t),label(t.block)].filter(Boolean).join(' › ')
     return `<div class="day-entry" data-at="${j}"><input type="checkbox" aria-label="${esc(name)}" ${t.block.attrs?.checked?'checked':''}>
       <button class="day-title cut" data-cmd="locate" data-id="${esc(t.n.id)}" data-bid="${esc(t.block.attrs?.bid)}">${esc(name)}</button>
-      <button class="day-plan" title="调整日期与提醒">${[meta(t.block).cancelled&&'已取消',a.day===date&&'计划',a.due===date&&'截止'].filter(Boolean).join(' · ')} ${i('CalendarDays',13)}</button></div>`
+      <button class="day-plan" title="调整日期与提醒">${[meta(t.block).cancelled&&'已取消',esc(dateHint(t,date))].filter(Boolean).join(' · ')} ${i('CalendarDays',13)}</button></div>`
   }
-  const rows=all.map(row)
-  list.innerHTML=`<header>当天安排 · ${all.length-done.length}<button id="dayAdd">${i('Plus',15)}添加任务</button></header>${rows.filter((_,j)=>!all[j].block.attrs?.checked).join('')}
-    ${done.length?`<details ${open?'open':''}><summary>已结束 · ${done.length}</summary>${rows.filter((_,j)=>all[j].block.attrs?.checked).join('')}</details>`:''}`
+  const rows=all.slice(0,limit).map(row)
+  const more=count>24?`<button class="more-agenda">${expanded?'收起':'显示其余 '+(count-limit)+' 项'}${i(expanded?'ChevronUp':'ChevronDown',14)}</button>`:''
+  list.innerHTML=`<header>当天安排 · ${all.length-done.length}<button id="dayBulk" aria-label="批量处理当天任务" ${done.length===all.length?'disabled':''}>${i('Ellipsis',16)}批量</button><button id="dayAdd">${i('Plus',15)}添加任务</button></header>${rows.join('')}${more}
+    ${done.length?`<details ${open?'open':''}><summary>已结束 · ${done.length}</summary>${done.map((t,j)=>row(t,count+j)).join('')}</details>`:''}`
+  if(more)$('.more-agenda',list).onclick=()=>{list.dataset.expanded=String(!expanded);dayTasks(d,date)}
   $('#dayAdd',list).onclick=()=>ask('添加当天任务','',title=>{
     if(title.trim()&&!ed.isDestroyed)ed.commands.insertContentAt(ed.state.doc.content.size,identify({type:'taskList',content:[taskBlock(title,{day:date})]}))
   },'输入任务标题','添加')
+  $('#dayBulk',list).onclick=()=>{
+    const pending=all.filter(t=>!t.block.attrs?.checked)
+    const run=(op:'plan'|'complete',offset?:number)=>{
+      const rev=revision(d)
+      pending.forEach(t=>rev.track(t.n))
+      const commit=(skipped=0)=>{d.render();rev.commit(op==='plan'?'已调整当天安排':skipped?'已保留 '+skipped+' 项仍有未完成子任务的上层任务':'已完成当天任务')}
+      if(op==='plan')return batchPlan(pending,commit,offset)
+      confirmAction('完成当天全部 '+pending.length+' 项任务？','重复任务将按原规则生成下一次。','全部完成',()=>{const skipped=deepestFirst(pending).filter(t=>!toggle(t)).length;commit(skipped)})
+    }
+    const now=new Date()
+    menu($('#dayBulk',list),[
+      ['CalendarDays','全部 '+count+' 项改到明天',()=>run('plan',1)],
+      ['CalendarDays','全部改到下周一',()=>run('plan',8-(now.getDay()||7))],
+      ['CalendarCheck','指定日期与提醒…',()=>run('plan')],
+      ['CheckCheck','全部完成',()=>run('complete')],
+      ['X','取消这些任务…',()=>cancelTasks(d,pending,d.render)]
+    ],true)
+  }
   for(const el of $$('.day-entry',list)){
     const t=all[Number(el.dataset.at)]
+    if(date===dayKey())agendaDrag(d,el,t,()=>dayTasks(d,date))
     function change(key:string,value:Plan|boolean){
       if(!ed||ed.isDestroyed)return
       if(t.n===d.current()){
@@ -162,7 +199,7 @@ export function dayTasks(d:Desk,date:string,delay=false){
         })
         if(tr.steps.length)ed.view.dispatch(tr)
       }else{
-        if(key==='checked')toggle(t)
+        if(key==='checked'){if(!toggle(t))return dayTasks(d,date)}
         else t.block.attrs={...t.block.attrs,plan:value}
         d.persist(t.n);countTasks(d.tasks())
       }

@@ -4,7 +4,7 @@ import {needsDuePermission,requestDueAlerts} from './dueReminder'
 import {inboxNote,info,meta,setMeta,taskBlock,type Task} from './taskTree'
 import type {Desk} from './main'
 
-export function batchPlan(items:Task[],save:()=>void){
+export function batchPlan(items:Task[],save:()=>void,offset?:number){
   const keys=['day','due','alert'] as const
   const panel=modal(`<h2>安排 ${items.length} 个任务</h2>
     ${keys.map((key,j)=>`<label class="batch-date" data-key="${key}">${['计划日期','截止日期','提醒时间'][j]}
@@ -33,6 +33,10 @@ export function batchPlan(items:Task[],save:()=>void){
     if(past)$('.batch-error',panel).textContent='请选择未来的提醒时间'
     done.disabled=past||!!invalid||controls.every(c=>c.mode.value==='keep')||controls.some(c=>!c.value.disabled&&!c.value.value)
     return next
+  }
+  if(offset!==undefined){
+    const day=new Date();day.setDate(day.getDate()+offset)
+    controls[0].mode.value='set';controls[0].value.value=dayKey(day);validate()
   }
   panel.onchange=validate
   done.onclick=async()=>{

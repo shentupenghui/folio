@@ -36,6 +36,8 @@ export type Workspace = {
   taskViews?:Record<string,Pick<import('./taskTree').Options,'group'|'sort'>>
   taskPins?:string[]
   dailyTemplate?:string
+  todayOrder?:string[]
+  pinnedTags?:string[]
   taskInboxOrder?:string[]
   collections?:import('./collections').Collection[]
   tabs?:string[],split?:string,filters?:{id:string,name:string,query:string}[]
@@ -136,6 +138,8 @@ export function parseSpace(raw:string):Workspace {
       &&Array.isArray(c.entries)&&c.entries.every(e=>idOK(e.doc)&&e.fields&&typeof e.fields==='object')
       &&Array.isArray(c.columns)&&c.columns.every(f=>idOK(f.id)&&typeof f.name==='string'
         &&['text','date','number','url','check','select','multi','relation','block'].includes(f.type)
+        &&(f.format===undefined||['number','CNY','USD','EUR','percent'].includes(f.format))
+        &&(f.calculation===undefined||['none','count','sum','average'].includes(f.calculation))
         &&Array.isArray(f.choices)&&f.choices.every(s=>typeof s==='string')&&(f.type!=='relation'||idOK(f.target!)))
       &&(!c.views||Array.isArray(c.views)&&c.views.every(v=>idOK(v.id)&&typeof v.name==='string'&&validView(v)))
   }
@@ -147,8 +151,9 @@ export function parseSpace(raw:string):Workspace {
     || (w.reminderShelf!==undefined&&(!Array.isArray(w.reminderShelf)||!w.reminderShelf.every(r=>idOK(r.id)&&typeof r.title==='string'&&typeof r.doc==='string'&&typeof r.block==='string'&&typeof r.done==='boolean')))
     || (w.reminders!==undefined&&(!Array.isArray(w.reminders)||!w.reminders.every(r=>idOK(r.id)&&typeof r.title==='string'&&typeof r.at==='string')))
     || (w.blockMoves!==undefined&&(!w.blockMoves||typeof w.blockMoves!=='object'||Array.isArray(w.blockMoves)||!Object.values(w.blockMoves).every(v=>v&&idOK(v.target)&&typeof v.block==='string'&&v.block)))
-    || (w.taskViews!==undefined&&(!w.taskViews||typeof w.taskViews!=='object'||!Object.values(w.taskViews).every(v=>v&&['doc','date','tag','none'].includes(v.group)&&['manual','day','due','title','updated','finished'].includes(v.sort))))
+    || (w.taskViews!==undefined&&(!w.taskViews||typeof w.taskViews!=='object'||!Object.values(w.taskViews).every(v=>v&&['doc','date','deadline','tag','none'].includes(v.group)&&['manual','day','due','title','updated','finished'].includes(v.sort))))
     || (w.taskPins!==undefined&&(!Array.isArray(w.taskPins)||!w.taskPins.every(idOK)))
+    || [w.todayOrder,w.pinnedTags].some(v=>v!==undefined&&(!Array.isArray(v)||!v.every(k=>typeof k==='string')))
     || (w.taskInboxOrder!==undefined&&(!Array.isArray(w.taskInboxOrder)||!w.taskInboxOrder.every(k=>typeof k==='string')))
     || (w.tabs!==undefined&&(!Array.isArray(w.tabs)||!w.tabs.every(idOK)))
     || (w.split!==undefined&&!idOK(w.split))

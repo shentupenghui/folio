@@ -6,7 +6,7 @@ import {alertAt,loadDueTime,dueTime,dueKey,readRegistrations} from './dueReminde
 import {getBlock} from './knowledge'
 import {resolveBlock} from './transfers'
 import {dayTasks,toggle} from './planner'
-import {info,label} from './taskTree'
+import {hasPendingChild,info,label} from './taskTree'
 
 export type Reminder={id:string,title:string,at:string}
 type Row={doc:string,block:string,text:string,at:string,when:number,from:string,item?:JSONContent,task?:boolean,automatic?:boolean}
@@ -199,6 +199,7 @@ function apply(d:Desk,src:Source,at:string,title:string,complete=false,snooze=fa
   if(!n||!item?.attrs)return false
   const task=item.type==='taskItem'
   if(task&&item.attrs.checked||complete&&!task)return false
+  if(complete&&hasPendingChild(item)){toast('请先完成或取消所有子任务');return false}
   const attr=complete?'checked':task?'plan':'remindAt'
   const plan=info(item)
   const prior=plan.deferred&&plan.deferred.at===plan.alert?plan.deferred:plan

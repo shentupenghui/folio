@@ -1,5 +1,6 @@
 import {calendarMode,setCalendar,watchCalendar} from './calendarRefresh'
 import type {Desk} from './main'
+import {dailyList,agendaDrag,dateHint} from './today'
 import {plans} from './taskTree'
 import {openTaskPicker} from './taskPicker'
 import {$,$$,ask,esc,i,native,modal,dismiss,toast,type Icon} from './ui'
@@ -135,10 +136,12 @@ export function showCalendar(d:Desk){
     const all=d.tasks()
     countTasks(all)
     byDate.clear()
+    const today=dayKey()
+    byDate.set(today,dailyList(d.db,all,today,today))
     for(const t of all){
       const {day,due}=info(t.block)
       for(const key of [day,due===day?undefined:due]){
-        if(!key)continue
+        if(!key||key===today)continue
         const items=byDate.get(key)
         if(items)items.push(t);else byDate.set(key,[t])
       }
@@ -361,18 +364,23 @@ export function showCalendar(d:Desk){
     const task=drag;drag=undefined
     reschedule(task,key)
   }
+  let expandedDate=''
   function paintAgenda(){
     const dt=localDate(selected),note=entries.get(selected)
-    const planned=(byDate.get(selected)||[]).slice().sort((a,b)=>Number(!!a.block.attrs?.checked)-Number(!!b.block.attrs?.checked))
+    const all=(byDate.get(selected)||[]).slice().sort((a,b)=>Number(!!a.block.attrs?.checked)-Number(!!b.block.attrs?.checked))
+    const expanded=expandedDate===selected
+    const planned=expanded?all:all.slice(0,24)
     const events=meetings.get(selected)||[]
     const desc=note?textOf(note.body).trim().slice(0,100):''
     agenda.innerHTML=`<div class="date-head"><h2>${shortDate(dt)}</h2><span>${weekday(dt)}</span>${selected===dayKey()?'<small>今天</small>':''}</div>
       <button id="openJournal"><span class="source-icon">${i(note?'BookOpen':'SquarePen',18)}</span><span><b class="cut">${note?'打开每日笔记':'写每日笔记'}</b>${note?`<small class="cut">${esc(desc||nameOf(note))}</small>`:''}</span>${i('ChevronRight',15)}</button>
       <div class="agenda-head"><h3>任务</h3>${control('Plus','addDayTask','添加当天任务')}</div>
       ${planned.map((t,j)=>taskRow(t,j)).join('')||`<p class="cal-empty">${!connected&&!error?i('CircleCheckBig',31,1.45):''}当天没有安排任务</p>`}
+      ${all.length>24?`<button class="more-agenda">${expanded?'收起':'显示其余 '+(all.length-planned.length)+' 项'}${i(expanded?'ChevronUp':'ChevronDown',14)}</button>`:''}
       ${error?`<p class="cal-error">${esc(error)}</p>`:''}
       ${connected?`<div class="agenda-head"><h3>日程</h3></div>
        ${events.map((e,j)=>`<button class="event-row" data-meeting="${j}"><span><small>${eventTime(e,selected)} ${esc(e.place)}</small><b>${esc(e.title)}</b></span><small>${links.has(e.id)?'打开笔记':meetingMatches(d,e).length?'关联笔记':'创建会议笔记'}${i('ChevronRight',13)}</small></button>`).join('')||`<p class="cal-empty">${waiting?'正在读取…':'当天没有日程'}</p>`}`:''}`
+    if(all.length>24)$('.more-agenda',agenda).onclick=()=>{expandedDate=expanded?'':selected;paintAgenda()}
     $('#openJournal',agenda).onclick=()=>d.daily(selected)
     $('#addDayTask',agenda).onclick=()=>{
       const key=selected
@@ -386,6 +394,7 @@ export function showCalendar(d:Desk){
     }
     $$('.calendar-task',agenda).forEach((row,j)=>{
       if(planned[j].block.attrs?.checked)return
+      if(selected===dayKey())agendaDrag(d,row,planned[j],()=>{drag=undefined;indexTasks();paintAgenda()})
       row.draggable=true
       row.ondragstart=e=>{
         if(!e.dataTransfer)return
@@ -394,7 +403,7 @@ export function showCalendar(d:Desk){
       }
       row.ondragend=()=>{clearHover();drag=undefined}
     })
-    $$('[data-check]',agenda).forEach((b,j)=>b.onchange=()=>{const task=planned[j];toggle(task);save(task.n)})
+    $$('[data-check]',agenda).forEach((b,j)=>b.onchange=()=>{const task=planned[j];if(toggle(task))save(task.n);else paintAgenda()})
     $$('[data-arrange]',agenda).forEach((b,j)=>b.onclick=()=>{
       const task=planned[j]
       planEditor(task.n.id,task.block,plan=>{task.block.attrs={...task.block.attrs,plan};save(task.n)})
@@ -403,7 +412,7 @@ export function showCalendar(d:Desk){
   }
   function taskRow(t:Task,j:number){
     const done=!!t.block.attrs?.checked,plan=info(t.block)
-    const text=label(t.block),suffix=plan.due===selected?'截止 · ':''
+    const text=label(t.block),suffix=selected===dayKey()&&dateHint(t,selected)?esc(dateHint(t,selected))+' · ':plan.due===selected?'截止 · ':''
     return `<div class="calendar-task ${done?'done':''}">
       <input type="checkbox" data-check="${j}" aria-label="${esc(text)}" ${done?'checked':''}>
       <button class="task-source" data-cmd="locate" data-id="${t.n.id}" data-bid="${esc(t.block.attrs?.bid)}"><b>${esc(text)}</b><small class="cut">${suffix}${esc([nameOf(t.n),trail(t),progress(t)].filter(Boolean).join(" › "))}</small></button>

@@ -251,7 +251,99 @@ private struct FolderSnapshot {
     }
 }
 
+// Lives on a utility queue. The cache only avoids unchanged reads for discovery.
+// Applying still re-reads and checks both snapshots, independent of this cache.
+final class FolderProbe {
+    private struct Entry {
+        let modified:Date, created:Date, size:Int, inode:UInt64, hash:String
+    }
+    private var cache=[String:Entry]()
+    private var previous:URL?
+    private var watches=[String:DispatchSourceFileSystemObject]()
+    private let queue=DispatchQueue(label:"folio.folder.scan",qos:.utility)
+    private var notified:Fingerprints?
+    private var summary=Fields()
+    private func watch(_ root:URL,changed:@escaping ()->Void) throws {
+        for name in [""]+groups+["Images","Attachments"] where watches[name]==nil {
+            let url=try path(name,in:root)
+            let fd=open(url.path,O_EVTONLY|O_NOFOLLOW|O_DIRECTORY)
+            if fd<0{continue}
+            let source=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:[.write,.delete,.rename,.revoke],queue:queue)
+            source.setCancelHandler{close(fd)}
+            source.setEventHandler{ [weak self] in
+                guard let self=self,let current=self.watches[name] else{return}
+                if !current.data.intersection([.delete,.rename,.revoke]).isEmpty{
+                    current.cancel();self.watches[name]=nil
+                }
+                DispatchQueue.main.async{changed()}
+            }
+            watches[name]=source;source.resume()
+        }
+    }
+    deinit{for source in watches.values{source.cancel()}}
+    func schedule(_ root:URL,state:URL,changed:@escaping ()->Void,reply:@escaping (Fields)->Void){
+        queue.async {
+            let result:Fields
+            do{
+                if self.previous != root{
+                    self.watches.values.forEach{$0.cancel()}
+                    self.watches.removeAll()
+                }
+                try self.watch(root,changed:changed)
+                let saved=try object(Data(contentsOf:state))
+                guard saved["folder"] as? String==root.path,saved["pending"]==nil,
+                    let base=saved["files"] as? Fingerprints else{throw invalidFolder}
+                result=try self.scan(root,base:base)
+            }catch{DispatchQueue.main.async{reply(["waiting":true])};return}
+            DispatchQueue.main.async{reply(result)}
+        }
+    }
+    func scan(_ root:URL,base:[String:String])throws->Fields{
+        if previous != root{previous=root;cache.removeAll();notified=nil}
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath:root.path))==nil else{throw invalidFolder}
+        let names=try jsonPaths(root)
+        guard names.contains("workspace.json"),names.contains("folders.json") else{throw invalidFolder}
+        var next=[String:Entry]()
+        for name in names {
+            let url=try path(name,in:root)
+            let attr=try FileManager.default.attributesOfItem(atPath:url.path)
+            guard let date=attr[.modificationDate] as? Date,let created=attr[.creationDate] as? Date,
+                let size=attr[.size] as? NSNumber,let file=attr[.systemFileNumber] as? NSNumber else{throw invalidFolder}
+            if let old=cache[name],old.modified==date,old.created==created,old.size==size.intValue,old.inode==file.uint64Value {
+                next[name]=old
+            }else{
+                guard let hash=try fingerprint(url) else{throw invalidFolder}
+                next[name]=Entry(modified:date,created:created,size:size.intValue,inode:file.uint64Value,hash:hash)
+            }
+        }
+        cache=next
+        let disk=next.mapValues{$0.hash}
+        if disk==base{notified=nil;return [:]}
+        if disk==notified{return summary}
+        // Reject an incomplete sync, including a missing image or a partial deletion.
+        let incoming=try FolderSnapshot.load(root)
+        guard incoming.hashes==disk else{throw invalidFolder}
+        var added=0,updated=0,removed=0
+        let docs=Set(base.keys).union(names).filter{$0.hasPrefix("documents/")}
+        for name in docs where base[name] != disk[name]{
+            if base[name]==nil{added+=1}
+            else if disk[name]==nil{removed+=1}
+            else{updated+=1}
+        }
+        summary=["changed":true,"added":added,"updated":updated,"removed":removed,"stamp":try incoming.stamp]
+        notified=disk
+        return summary
+    }
+}
+
 final class Portable {
+    private let probe=FolderProbe()
+    func scanChanges(changed:@escaping ()->Void,reply:@escaping (Fields)->Void){
+        let original=dir
+        probe.schedule(dir,state:stateURL,changed:changed){[weak self] result in
+            reply(self?.dir==original ? result : [:])
+        }
+    }
     let store:Storage
     private let fm=FileManager.default
     private(set) var dir:URL

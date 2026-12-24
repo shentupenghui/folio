@@ -1,7 +1,7 @@
 import {ask,modal,$,esc,dismiss,toast} from './ui'
 import {doc,fresh,identify,nameOf,dayKey,type Note} from './model'
 import {relocation,revision} from './transfers'
-import {completed,info,isTaskInbox,meta,moveTask,taskBlock,setMeta,type Tab,type Task} from './taskTree'
+import {completed,deepestFirst,hasPendingChild,info,isTaskInbox,meta,moveTask,taskBlock,setMeta,type Tab,type Task} from './taskTree'
 import {toggle} from './planner'
 import type {Desk} from './main'
 
@@ -22,10 +22,10 @@ export function groupTask(d:Desk,group:string,tab:Tab,refresh:()=>void){
   const now=new Date()
   if(tab==='laterTasks')now.setDate(now.getDate()+1)
   if(tab==='lateTasks')now.setDate(now.getDate()-1)
-  const date=group.startsWith('date:')?group.slice(5):['todayTasks','laterTasks','lateTasks'].includes(tab)?dayKey(now):''
+  const date=group.startsWith('due:')?group.slice(4):group.startsWith('date:')?group.slice(5):['todayTasks','laterTasks','lateTasks'].includes(tab)?dayKey(now):''
   ask('添加到'+(project?'「'+nameOf(project)+'」':'任务收件箱'),'',title=>{
     if(!title.trim())return
-    const b=taskBlock(title,date?(tab==='lateTasks'?{due:date}:{day:date}):undefined)
+    const b=taskBlock(title,date?(tab==='lateTasks'||group.startsWith('due:')?{due:date}:{day:date}):undefined)
     if(group.startsWith('tag:')&&group.slice(4))setMeta(b,{tags:[group.slice(4)]})
     const n=project||fresh(title.slice(0,42),'',doc())
     if(!project){n.taskInbox=true;d.db.notes.unshift(n)}
@@ -68,17 +68,21 @@ export function cancelTasks(d:Desk,items:Task[],refresh:()=>void){
   if(!active.length)return toast('所选任务均已结束')
   const repeats=(t:Task)=>!!info(t.block).repeat&&info(t.block).repeat!=='none'&&!info(t.block).spawned
   const recurring=active.some(repeats)
-  const panel=modal(`<h2>取消 ${active.length} 项任务？</h2><p>将停止这些任务的提醒，并保留在已完成记录中。未选中的子任务保持原状。</p>
+  const panel=modal(`<h2>取消 ${active.length} 项任务？</h2><p>将停止这些任务的提醒，并保留在已完成记录中。还有未完成子任务的上层任务将保留。</p>
     ${recurring?'<select id="stopRepeat"><option value="skip">重复任务仅跳过本次</option><option value="end">终止重复系列</option></select>':''}
     <footer><button data-cmd="cancel">返回</button><button class="primary">取消任务</button></footer>`,'arrange')
   $('.primary',panel).onclick=()=>{
     const skip=recurring&&$<HTMLSelectElement>('#stopRepeat',panel).value==='skip'
     const rev=revision(d)
-    for(const t of active){
+    let blocked=0
+    for(const t of deepestFirst(active)){
+      if(hasPendingChild(t.block)){blocked++;continue}
       rev.track(t.n)
       if(!skip&&repeats(t))t.block.attrs={...t.block.attrs,plan:{...info(t.block),repeat:'none'}}
       toggle(t);setMeta(t.block,{...meta(t.block),cancelled:true})
     }
-    dismiss();refresh();rev.commit('已取消任务')
+    dismiss();refresh()
+    if(blocked===active.length)return toast('请先完成或取消所有子任务')
+    rev.commit(blocked?'已保留 '+blocked+' 项仍有未完成子任务的上层任务':'已取消任务')
   }
 }

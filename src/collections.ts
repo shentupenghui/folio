@@ -1,9 +1,10 @@
+import {archive} from './archive'
 import type {Desk} from './main'
 import {$,$$,esc,btn,i,modal,dismiss,ask,confirmAction,toast,menu,emoji,native,fail} from './ui'
 import {blockPicker,getBlock,quoteOf} from './knowledge'
 import {resolveBlock} from './transfers'
 import {uid,nameOf,fresh,visit,type Note} from './model'
-type Column={id:string,name:string,type:string,choices:string[],target?:string,reverse?:Column}
+type Column={id:string,format?:string,calculation?:string,name:string,type:string,choices:string[],target?:string,reverse?:Column}
 type Entry={doc:string,fields:Record<string,string>}
 import {satisfied,columns,editRules,type Rules} from './viewRules'
 type Settings=Rules&{view:string,sort?:string,descending?:boolean,filter?:string,query?:string,group?:string,hidden?:string[]}
@@ -46,12 +47,19 @@ function add(d:Desk){
 function field(d:Desk,c:Collection,existing?:Column){
   const el=modal(`<h2>${existing?'编辑字段':'新建字段'}</h2><form class="plusform"><input id="fieldName" class="field" value="${esc(existing?.name)}" placeholder="字段名" required>
     <label>类型<select id="fieldType" ${existing?'disabled':''}>${Object.entries(types).map(([k,v])=>option(k,v,existing?.type)).join('')}</select></label>
+    <label id="formatRow">数字格式<select id="numFormat">${[['number','数值'],['CNY','人民币'],['USD','美元'],['EUR','欧元'],['percent','百分比 · 0.25 显示为 25%']].map(([k,v])=>option(k,v,existing?.format)).join('')}</select></label>
+    <label>计算行<select id="calculation">${[['none','不显示'],['count','非空计数'],['sum','求和'],['average','平均值']].map(([k,v])=>option(k,v,existing?.calculation)).join('')}</select></label>
     <select id="targetSet" aria-label="关联合集" ${existing?'disabled':''}>${(d.db.collections||[]).map(a=>option(a.id,a.name,existing?.target)).join('')}</select>
     <input id="choices" class="field" placeholder="选项，用逗号分隔" value="${esc(existing?.choices.join('，'))}">
     <footer>${existing?'<button type="button" id="delCol" class="red">删除字段</button>':''}<button type="button" data-cmd="cancel">取消</button><button class="primary">保存</button></footer></form>`)
   const type=$<HTMLSelectElement>('#fieldType',el),choices=$<HTMLInputElement>('#choices',el)
   const target=$<HTMLSelectElement>('#targetSet',el)
-  function change(){choices.hidden=!['select','multi'].includes(type.value);target.hidden=type.value!=='relation'}
+  function change(){
+    const numeric=type.value==='number'
+    $('#formatRow',el).hidden=!numeric
+    $$('#calculation option',el).slice(2).forEach(o=>o.hidden=!numeric)
+    if(!numeric&&$<HTMLSelectElement>('#calculation',el).selectedIndex>1)$<HTMLSelectElement>('#calculation',el).selectedIndex=0
+    choices.hidden=!['select','multi'].includes(type.value);target.hidden=type.value!=='relation'}
   change();type.onchange=change
   const finish=()=>{dismiss();d.persist();collections(d)}
   if(existing)$('#delCol').onclick=()=>confirmAction('删除字段？','本列的值会同时删除。','删除',()=>{
@@ -73,30 +81,48 @@ function field(d:Desk,c:Collection,existing?:Column){
       if(existing.type==='select'&&used.some(x=>!values.includes(x)))return toast('请保留正在使用的选项，或先修改对应条目。')
       existing.name=name;existing.choices=values
     }else c.columns.push({...col(name,type.value,values),target:type.value==='relation'?target.value:undefined})
+    const field=existing||c.columns.at(-1)!
+    field.calculation=$<HTMLSelectElement>('#calculation',el).value
+    if(field.type==='number')field.format=$<HTMLSelectElement>('#numFormat',el).value
     finish()
   }
 }
-function cell(f:Column,e:Entry,show:(f:Column,e:Entry)=>string){
+export function display(f:Column,v:string){
+  if(f.type!=='number'||v===''||!Number.isFinite(+v))return v
+  const kind=f.format||'number'
+  if(kind==='percent')return (+v).toLocaleString('zh-CN',{style:'percent',maximumFractionDigits:3})
+  if(['CNY','USD','EUR'].includes(kind))return (+v).toLocaleString('zh-CN',{style:'currency',currency:kind})
+  return v
+}
+export function summaryRow(rows:Row[],visible:Column[],show:(f:Column,e:Entry)=>string,extra=false){
+  if(!visible.some(f=>f.calculation&&f.calculation!=='none'))return ''
+  return `<tfoot><tr><td>${rows.length} 条记录</td>${visible.map(f=>{
+    const op=f.calculation
+    if(!op||op==='none')return '<td></td>'
+    const values=rows.map(r=>show(f,r.e)).filter(v=>v.trim()!=='')
+    if(op==='count')return `<td>计数 ${values.length}</td>`
+    const nums=values.map(Number).filter(Number.isFinite)
+    const sum=nums.reduce((a,v)=>a+v,0)
+    const value=op==='average'?sum/nums.length:sum
+    return `<td>${op==='average'?'平均':'合计'} ${Number.isFinite(value)?esc(display(f,String(+value.toPrecision(13)))):'—'}</td>`
+  }).join('')}${extra?'<td></td>':''}</tr></tfoot>`
+}
+export function cell(f:Column,e:Entry,show:(f:Column,e:Entry)=>string){
   const v=e.fields[f.id]||'',attrs=`data-col="${f.id}" aria-label="${esc(f.name)}"`
   if(f.type==='block')return `<div class="block-cell"><button class="cut" data-link-block="${f.id}">${esc(show(f,e))||'＋ 选择内容块'}</button>${v?`<button data-open-block="${f.id}" title="跳到原文">${i('ArrowUpRight',15)}</button><button data-clear-block="${f.id}" title="移除关联">${i('X',13)}</button>`:''}</div>`
   if(f.type==='multi'||f.type==='relation')return `<button class="pick-values" data-pick="${f.id}">${esc(show(f,e))||'＋ 选择'}</button>`
   if(f.type==='select')return `<select ${attrs}>${option('','未设置',v)}${f.choices.map(a=>option(a,a,v)).join('')}</select>`
   if(f.type==='check')return `<input ${attrs} type="checkbox" ${v==='✓'?'checked':''}>`
+  if(f.type==='number')return `<label class="number-cell"><span>${esc(display(f,v))||'—'}</span><input ${attrs} type="number" step="any" value="${esc(v)}" placeholder="—"></label>`
   return `<input ${attrs} type="${f.type}" value="${esc(v)}" placeholder="—">`
 }
-function cover(n:Note){
+export function cover(n:Note){
   let src=n.cover?.startsWith('folio-image:')?n.cover:''
   if(!src)visit(n.body,b=>{if(!src&&b.type==='image')src=b.attrs?.src})
   return src?`<img src="${esc(src)}">`:`<div class="miniCover ${esc(n.cover||'haze')}">${emoji(n.icon,31)}</div>`
 }
-export function collections(d:Desk){
-  const all=d.db.collections||[],c=all.find(it=>it.id===active)||all[0]
-  d.section('合集',`<button id="newSet" class="primary">${i('Plus',15)}新建合集</button>`,`<div id="sets"></div>`)
-  $('.section').classList.add('sets')
-  $('#newSet').onclick=()=>add(d)
-  const root=$('#sets')
-  if(!c){root.innerHTML=`<div class="empty">${i('Table2',36)}<b>把文档整理成一张表</b><small>建立读书清单或跟踪项目，随时切换看板与画廊。</small></div>`;return}
-  active=c.id
+export function dataset(d:Desk,c:Collection){
+  const all=d.db.collections||[]
   const reverse=all.flatMap(a=>a.columns.filter(f=>f.type==='relation'&&f.target===c.id).map(f=>({
     ...f,name:a.name+' · '+f.name+' ↩',id:'reverse_'+f.id,target:a.id,reverse:f
   })))
@@ -118,6 +144,93 @@ export function collections(d:Desk){
     return e.fields[f.id]||''
   }
   const groups=cols.filter(f=>f.type==='select'),group=groups.find(f=>f.id===c.group)||groups[0]
+  function records(){
+    const rows=c.entries.map(e=>({e,n:d.get(e.doc)})).filter(r=>!!r.n) as Row[]
+    const val=(r:Row,key:string)=>{
+      const f=cols.find(f=>f.id===key)
+      return f?show(f,r.e):nameOf(r.n)
+    }
+    const exists=(key:string)=>key==='title'||cols.some(f=>f.id===key)
+    const filtered=rows.filter(r=>{
+      if(c.query&&!(c.filter?val(r,c.filter):[nameOf(r.n),...cols.map(f=>show(f,r.e))].join(' ')).toLowerCase().includes(c.query.toLowerCase()))return false
+      return (c.filters||[]).every(rule=>!exists(rule.key)||satisfied(rule,val(r,rule.key),cols.find(f=>f.id===rule.key)))
+    })
+    const sorts=[{key:c.sort||'',op:c.descending?'desc':'asc'},...c.sorts||[]].filter(s=>exists(s.key))
+    if(sorts.length)filtered.sort((r,t)=>{
+      for(const {key,op} of sorts){
+        const a=val(r,key),b=val(t,key)
+        const diff=cols.find(f=>f.id===key)?.type==='number'?Number(a)-Number(b):a.localeCompare(b,'zh-CN',{numeric:true})
+        if(diff)return op==='desc'?-diff:diff
+      }
+      return 0
+    })
+    return {filtered,rows,val}
+  }
+  function bind(target:HTMLElement,e:Entry,now:boolean,body:()=>void){
+    const assign=(key:string,value:string)=>{
+      e.fields[key]=value;d.persist()
+      if(now)body()
+      else{
+        const box=$('[data-link-block="'+key+'"]',target).parentElement!
+        box.outerHTML=cell(cols.find(f=>f.id===key)!,e,show)
+        bind(target,e,false,body)
+      }
+    }
+    $$('[data-link-block]',target).forEach(b=>b.onclick=()=>blockPicker(d.live(),(n,bid)=>assign(b.dataset.linkBlock!,JSON.stringify([n.id,bid])),!now,true))
+    $$('[data-open-block]',target).forEach(b=>b.onclick=()=>{
+      const [id,bid]=items(e.fields[b.dataset.openBlock!])
+      if(!now)dismiss()
+      d.jump(id,bid)
+    })
+    $$('[data-clear-block]',target).forEach(b=>b.onclick=()=>assign(b.dataset.clearBlock!,''))
+    $$('[data-pick]',target).forEach(b=>b.onclick=()=>{
+      const f=cols.find(f=>f.id===b.dataset.pick)!
+      const records=all.find(a=>a.id===f.target)?.entries||[]
+      const options=f.type==='multi'?f.choices.map(s=>[s,s]):records.flatMap(row=>{
+        const n=d.get(row.doc)
+        return n&&!n.deleted?[[row.doc,nameOf(n)]]:[]
+      })
+      const selected=chosen(f,e)
+      const box=modal(`<h2>${esc(f.name)}</h2><div class="choice-list">${options.map(([id,title])=>`<label><input type="checkbox" ${selected.includes(id)?'checked':''}>${esc(title)}${f.type==='relation'?`<button data-related="${id}" title="打开文档">${i('ArrowUpRight',15)}</button>`:''}</label>`).join('')||'请先在目标合集中添加条目'}</div>
+        <footer><button data-cmd="cancel">取消</button><button class="primary">完成</button></footer>`,'edit-values',!now)
+      $$('[data-related]',box).forEach(link=>link.onclick=ev=>{ev.preventDefault();dismiss();if(!now)dismiss();d.go(link.dataset.related!)})
+      $('.primary',box).onclick=()=>{
+        const next=options.filter((_,j)=>($$('input',box)[j] as HTMLInputElement).checked).map(([id])=>id)
+        if(f.reverse){
+          const k=f.reverse.id
+          for(const row of records){
+            if(selected.includes(row.doc)===next.includes(row.doc))continue
+            const ids=new Set(items(row.fields[k]))
+            if(next.includes(row.doc))ids.add(e.doc);else ids.delete(e.doc)
+            row.fields[k]=JSON.stringify([...ids])
+          }
+        }else e.fields[f.id]=JSON.stringify([...next,...selected.filter(id=>!options.some(([key])=>key===id))])
+        dismiss();d.persist();b.textContent=show(f,e)||'＋ 选择';if(now)body()
+      }
+    })
+    $$('[data-col]',target).forEach(node=>{
+      const input=node as HTMLInputElement
+      input.onchange=()=>{
+        const f=cols.find(f=>f.id===input.dataset.col)!
+        e.fields[f.id]=input.type==='checkbox'?(input.checked?'✓':''):input.value
+        d.persist()
+        if(input.parentElement?.classList.contains('number-cell'))$('span',input.parentElement).textContent=display(f,input.value)||'—'
+        if(now&&(c.sort||c.sorts?.length||c.query||c.filters?.length||f.calculation&&f.calculation!=='none'))body()
+      }
+    })
+  }
+  return {visible,cols,show,groups,group,records,bind}
+}
+export function showCollection(d:Desk,id:string){active=id;d.go('sets')}
+export function collections(d:Desk){
+  const all=d.db.collections||[],c=all.find(it=>it.id===active)||all[0]
+  d.section('合集',`<button id="newSet" class="primary">${i('Plus',15)}新建合集</button>`,`<div id="sets"></div>`)
+  $('.section').classList.add('sets')
+  $('#newSet').onclick=()=>add(d)
+  const root=$('#sets')
+  if(!c){root.innerHTML=`<div class="empty">${i('Table2',36)}<b>把文档整理成一张表</b><small>建立读书清单或跟踪项目，随时切换看板与画廊。</small></div>`;return}
+  active=c.id
+  const {visible,cols,show,groups,group,records,bind}=dataset(d,c)
   function redraw(){d.persist();collections(d)}
   function select(id:string,selected='',first='全部字段',fields=cols,title=true){
     return `<select id="${id}">${first?option('',first,selected):''}${title?option('title','标题',selected):''}${fields.map(f=>option(f.id,f.name,selected)).join('')}</select>`
@@ -130,7 +243,7 @@ export function collections(d:Desk){
     ${c.view==='board'&&group?'分组 '+select('group',group.id,'',groups,false):''}<button id="addfield">${i('Plus',14)}字段</button></div>
     <div class="view-links">${(c.views||[]).map(v=>`<button data-saved="${v.id}" class="${JSON.stringify(settings(v))===JSON.stringify(settings(c))?'current':''}">${esc(v.name)}</button>`).join('')}
       <button id="save-view">＋ 保存视图</button><button id="advancedRules">组合条件 ${(c.filters?.length||0)+(c.sorts?.length||0)||""}</button><button id="field-visibility">显示字段</button>
-      <button id="csv">${i('FileDown',14)}CSV</button></div><div id="rows"></div>`
+      <button id="exportEntries">导出条目…</button><button id="csv">${i('FileDown',14)}CSV</button></div><div id="rows"></div>`
   $('#save-view').onclick=()=>ask('保存当前视图','',name=>{
     if(!name)return
     const existing=c.views?.find(v=>v.name===name)
@@ -183,30 +296,13 @@ export function collections(d:Desk){
   const term=$<HTMLInputElement>('#term')
   term.oninput=()=>{c.query=term.value;d.persist();body()}
   function body(){
-    const rows=c.entries.map(e=>({e,n:d.get(e.doc)})).filter(r=>!!r.n) as Row[]
-    const val=(r:Row,key:string)=>{
-      const f=cols.find(f=>f.id===key)
-      return f?show(f,r.e):nameOf(r.n)
-    }
-    const exists=(key:string)=>key==='title'||cols.some(f=>f.id===key)
-    const filtered=rows.filter(r=>{
-      if(c.query&&!(c.filter?val(r,c.filter):[nameOf(r.n),...cols.map(f=>show(f,r.e))].join(' ')).toLowerCase().includes(c.query.toLowerCase()))return false
-      return (c.filters||[]).every(rule=>!exists(rule.key)||satisfied(rule,val(r,rule.key),cols.find(f=>f.id===rule.key)))
-    })
-    const sorts=[{key:c.sort||'',op:c.descending?'desc':'asc'},...c.sorts||[]].filter(s=>exists(s.key))
-    if(sorts.length)filtered.sort((r,t)=>{
-      for(const {key,op} of sorts){
-        const a=val(r,key),b=val(t,key)
-        const diff=cols.find(f=>f.id===key)?.type==='number'?Number(a)-Number(b):a.localeCompare(b,'zh-CN',{numeric:true})
-        if(diff)return op==='desc'?-diff:diff
-      }
-      return 0
-    })
+    const {filtered,rows,val}=records()
+    $('#exportEntries').onclick=()=>archive(d,undefined,{name:c.name,id:c.id,notes:filtered.map(r=>r.n)})
     $('#csv').onclick=()=>native('exportCSV',csv([['文档',...visible.map(f=>f.name)],...filtered.map(({n,e})=>[nameOf(n),...visible.map(f=>show(f,e))])]),{name:c.name})
       .then(ok=>{if(ok)toast('已导出 '+filtered.length+' 条记录');return ok}).catch(fail)
     const into=$('#rows'),title=(n:Note)=>`<button data-cmd="go" data-id="${n.id}" class="rowtitle">${emoji(n.icon)}<span class="cut">${esc(nameOf(n))}</span></button>`
     const card=({e,n}:Row)=>`<article class="record" draggable="true" data-entry="${n.id}">${c.view==='gallery'?cover(n):''}${title(n)}
-      ${visible.filter(f=>show(f,e)).map(f=>`<small>${esc(f.name)}　${esc(show(f,e))}</small>`).join('')}
+      ${visible.filter(f=>show(f,e)).map(f=>`<small>${esc(f.name)}　${esc(display(f,show(f,e)))}</small>`).join('')}
       <button data-editrow>编辑属性</button></article>`
     if(c.view==='board')into.innerHTML=group?`<div class="board">${['',...group.choices].map((v,j)=>{
       const arr=filtered.filter(r=>val(r,group.id)===v)
@@ -214,65 +310,18 @@ export function collections(d:Desk){
     }).join('')}</div>`:'<p class="hint">请先新建一个单选字段作为看板分组。</p>'
     else if(c.view==='gallery')into.innerHTML=`<div class="collgallery">${filtered.map(card).join('')}</div>`
     else into.innerHTML=`<table><thead><tr><th>文档</th>${visible.map(f=>`<th><button data-fieldkey="${f.id}">${esc(f.name)} ${i('ChevronDown',13)}</button></th>`).join('')}<th></th></tr></thead><tbody>
-      ${filtered.map(({n,e})=>`<tr data-entry="${n.id}"><td>${title(n)}</td>${visible.map(f=>`<td>${cell(f,e,show)}</td>`).join('')}<td><button data-editrow>${i('Ellipsis',16)}</button></td></tr>`).join('')}</tbody></table>`
+      ${filtered.map(({n,e})=>`<tr data-entry="${n.id}"><td>${title(n)}</td>${visible.map(f=>`<td>${cell(f,e,show)}</td>`).join('')}<td><button data-editrow>${i('Ellipsis',16)}</button></td></tr>`).join('')}</tbody>${summaryRow(filtered,visible,show,true)}</table>`
     columns(c,visible,into,redraw,()=>d.persist())
     if(!filtered.length)into.insertAdjacentHTML('beforeend','<p class="hint">暂无条目，点右上角「＋ 条目」添加文档。</p>')
     $$('[data-fieldkey]').forEach((b,j)=>b.onclick=()=>visible[j].reverse?toast('反向关联，请到来源合集编辑字段'):field(d,c,visible[j]))
-    function bind(target:HTMLElement,e:Entry,now:boolean){
-      const assign=(key:string,value:string)=>{
-        e.fields[key]=value;d.persist()
-        if(now)body()
-        else{
-          const box=$('[data-link-block="'+key+'"]',target).parentElement!
-          box.outerHTML=cell(cols.find(f=>f.id===key)!,e,show)
-          bind(target,e,false)
-        }
-      }
-      $$('[data-link-block]',target).forEach(b=>b.onclick=()=>blockPicker(d.live(),(n,bid)=>assign(b.dataset.linkBlock!,JSON.stringify([n.id,bid])),!now,true))
-      $$('[data-open-block]',target).forEach(b=>b.onclick=()=>{
-        const [id,bid]=items(e.fields[b.dataset.openBlock!])
-        if(!now)dismiss()
-        d.jump(id,bid)
-      })
-      $$('[data-clear-block]',target).forEach(b=>b.onclick=()=>assign(b.dataset.clearBlock!,''))
-      $$('[data-pick]',target).forEach(b=>b.onclick=()=>{
-        const f=cols.find(f=>f.id===b.dataset.pick)!
-        const records=all.find(a=>a.id===f.target)?.entries||[]
-        const options=f.type==='multi'?f.choices.map(s=>[s,s]):records.flatMap(row=>{
-          const n=d.get(row.doc)
-          return n&&!n.deleted?[[row.doc,nameOf(n)]]:[]
-        })
-        const selected=chosen(f,e)
-        const box=modal(`<h2>${esc(f.name)}</h2><div class="choice-list">${options.map(([id,title])=>`<label><input type="checkbox" ${selected.includes(id)?'checked':''}>${esc(title)}${f.type==='relation'?`<button data-related="${id}" title="打开文档">${i('ArrowUpRight',15)}</button>`:''}</label>`).join('')||'请先在目标合集中添加条目'}</div>
-          <footer><button data-cmd="cancel">取消</button><button class="primary">完成</button></footer>`,'edit-values',!now)
-        $$('[data-related]',box).forEach(link=>link.onclick=ev=>{ev.preventDefault();dismiss();if(!now)dismiss();d.go(link.dataset.related!)})
-        $('.primary',box).onclick=()=>{
-          const next=options.filter((_,j)=>($$('input',box)[j] as HTMLInputElement).checked).map(([id])=>id)
-          if(f.reverse){
-            const k=f.reverse.id
-            for(const row of records){
-              if(selected.includes(row.doc)===next.includes(row.doc))continue
-              const ids=new Set(items(row.fields[k]))
-              if(next.includes(row.doc))ids.add(e.doc);else ids.delete(e.doc)
-              row.fields[k]=JSON.stringify([...ids])
-            }
-          }else e.fields[f.id]=JSON.stringify([...next,...selected.filter(id=>!options.some(([key])=>key===id))])
-          dismiss();d.persist();b.textContent=show(f,e)||'＋ 选择';if(now)body()
-        }
-      })
-      $$('[data-col]',target).forEach(node=>{
-        const input=node as HTMLInputElement
-        input.onchange=()=>{e.fields[input.dataset.col!]=input.type==='checkbox'?(input.checked?'✓':''):input.value;d.persist();if(now&&(sorts.length||c.query||c.filters?.length))body()}
-      })
-    }
     $$('[data-entry]',into).forEach(el=>{
       const {e,n}=filtered.find(r=>r.n.id===el.dataset.entry)!
-      bind(el,e,true)
+      bind(el,e,true,body)
       el.ondragstart=ev=>ev.dataTransfer?.setData('application/x-folio-row',n.id)
       $('[data-editrow]',el).onclick=()=>{
         const dialog=modal(`<h2>${esc(nameOf(n))}</h2><div class="plusform">${cols.map(f=>`<label>${esc(f.name)}${cell(f,e,show)}</label>`).join('')}</div>
           <footer><button class="red" id="unhook">移出合集</button><button class="primary">完成</button></footer>`)
-        bind(dialog,e,false)
+        bind(dialog,e,false,body)
         $('.primary',dialog).onclick=()=>{dismiss();body()}
         $('#unhook').onclick=()=>confirmAction('从合集移除？','文档保留，该条目的字段值会清除。','移出',()=>{unlink(all,c.id,e.doc);c.entries=c.entries.filter(x=>x!==e);redraw()})
       }

@@ -6,14 +6,7 @@ import {selectDate} from './calendar'
 import {searchAssets} from './clips'
 import type {Desk} from './main'
 
-export function parseQuery(input:string){
-  const yes:string[]=[],no:string[]=[]
-  for(const m of input.trim().matchAll(/(-?)(?:"([^"]+)"|“([^”]+)”|([^\s"]+))/gu)){
-    const word=(m[2]||m[3]||m[4]||'').toLowerCase()
-    if(word)(m[1]?no:yes).push(word)
-  }
-  return {yes,no}
-}
+import {parseQuery,evaluate,findNotes} from './searchRules'
 function excerpt(text:string,terms:string[]){
   const q=text.toLowerCase(),hits=terms.map(s=>q.indexOf(s)).filter(n=>n>=0)
   const start=Math.max(0,(hits.length?Math.min(...hits):0)-24)
@@ -37,7 +30,7 @@ export function dateQuery(q:string){
 }
 type Action={title:string,tip:string,icon:string,expand?:boolean,run:(row:HTMLElement)=>void}
 export function quickOpen(d:Desk,clean:()=>boolean,folder:(id:string)=>void,jump:(n:Note,bid:string,terms:string[])=>void){
-  const el=modal(`<div class="query">${i('Search',20)}<input placeholder="搜索正文、任务，或输入日期和文件夹名" spellcheck="false"><kbd>esc</kbd></div><div class="results"></div><div class="search-foot">↑ ↓ 选择　↵ 打开　 <span>“精确短语”　-排除词</span></div>`,'searchbox global-find')
+  const el=modal(`<div class="query">${i('Search',20)}<input placeholder="搜索正文、任务，或输入日期和文件夹名" spellcheck="false"><kbd>esc</kbd></div><div class="results"></div><div class="search-foot">↑ ↓ 选择　↵ 打开　 <span>“短语”　-排除　#标签　is:open　due:week　regex:</span></div>`,'searchbox global-find')
   const input=$<HTMLInputElement>('input',el),out=$('.results',el)
   let active=0,rev=0,timer=0
   const select=(index:number)=>{
@@ -55,7 +48,7 @@ export function quickOpen(d:Desk,clean:()=>boolean,folder:(id:string)=>void,jump
     const version=++rev,valid=()=>version===rev&&el.isConnected
     clearTimeout(timer)
     out.replaceChildren()
-    const q=input.value.trim().toLowerCase(),{yes,no}=parseQuery(q)
+    const q=input.value.trim().toLowerCase(),rule=parseQuery(input.value),{yes,no}=rule
     const route:Action[]=[],results:Action[]=[]
     const date=dateQuery(q)
     if(date)route.push({title:'每日笔记',icon:i('CalendarDays'),tip:date,run:()=>{
@@ -78,13 +71,11 @@ export function quickOpen(d:Desk,clean:()=>boolean,folder:(id:string)=>void,jump
       const priority=(n:Note)=>yes.length&&yes.every(s=>n.title.toLowerCase().includes(s))?1:0
       return priority(b)-priority(a)||b.modified-a.modified
     })
-    const matches:{n:Note,preview:string}[]=[]
-    for(const n of sorted){
-      if(candidates&&!candidates.has(n.id))continue
-      const preview=textOf(n.body)
-      const s=[n.title,preview,...(n.tags||[]).map(tag=>'#'+tag)].join(' ').toLowerCase()
-      if(yes.every(t=>s.includes(t))&&!no.some(t=>s.includes(t)))matches.push({n,preview})
-    }
+    let matches:Awaited<ReturnType<typeof evaluate>>
+    const notes=candidates?sorted.filter(n=>candidates!.has(n.id)):sorted
+    try{matches=rule.patterns.length?await evaluate(notes,rule):findNotes(notes,rule)}
+    catch(e){if(valid())out.textContent=(e as Error).message;return}
+    if(!valid())return
     const render=(r:Action,index:number)=>`<button class="result" data-hit="${index}">${r.icon}<div><b class="cut">${excerpt(r.title,yes)}</b><small class="cut">${excerpt(r.tip,yes)}</small></div>${i('CornerDownLeft',14)}</button>`
     let loaded=0
     function append(){
@@ -92,7 +83,7 @@ export function quickOpen(d:Desk,clean:()=>boolean,folder:(id:string)=>void,jump
       const end=Math.min(matches.length,loaded+40)
       const from=results.length
       for(;loaded<end;loaded++){
-        const {n,preview}=matches[loaded]
+        const {n,preview,bid:taskBid}=matches[loaded]
         const hits:{bid:string,s:string}[]=[]
         const paths=new Map(yes.length?taskIndex([n]).map(t=>[t.block.content?.[0],trail(t)]):[])
         if(yes.length)visit(n.body,b=>{
@@ -102,7 +93,7 @@ export function quickOpen(d:Desk,clean:()=>boolean,folder:(id:string)=>void,jump
           if(yes.some(t=>lower.includes(t)))hits.push({bid:b.attrs.bid,s:paths.get(b)?paths.get(b)+' › '+s:s})
         })
         function chunk(start:number,count:number){
-          const rows=hits.length?hits.slice(start,start+count):[{bid:'',s:preview||'空白文档'}]
+          const rows=hits.length?hits.slice(start,start+count):[{bid:taskBid||'',s:preview||'空白文档'}]
           rows.forEach(({bid,s},j)=>results.push({title:nameOf(n)+(hits.length>1?'　'+(start+j+1)+' / '+hits.length:''),icon:emoji(n.icon,20),tip:s,run:()=>jump(n,bid,yes)}))
           const next=start+count
           if(hits.length>next)results.push({title:'查看其余 '+(hits.length-next)+' 处匹配',tip:nameOf(n),icon:i('ChevronDown'),expand:true,run:row=>{

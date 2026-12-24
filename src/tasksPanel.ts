@@ -2,12 +2,14 @@ import {$,$$,esc,i,menu,pop,confirmAction,toast,native,fail,closePop,type Icon} 
 import {dayKey,nameOf,type Note} from './model'
 import type {Desk} from './main'
 import {toggle,scheduleButton,planEditor} from './planner'
-import {addChild,canMove,completed,counts,defaults,grouping,inboxNote,inboxOrder,isTaskInbox,info,label,meta,moveTask,progress,renameTask,setMeta,sorting,tabs,taskTags,trail,visibleRows,type Options,type Placement,type Row,type Tab,type Task} from './taskTree'
+import {addChild,deepestFirst,canMove,completed,counts,defaults,grouping,inboxNote,inboxOrder,isTaskInbox,info,label,meta,moveTask,progress,renameTask,setMeta,sorting,tabs,taskTags,trail,visibleRows,type Options,type Placement,type Row,type Tab,type Task} from './taskTree'
 import {openMedia,preview,rich,taskDetail,titleEditor,validTitle} from './taskDetail'
 import {sendTasks,cancelTasks,groupTask,projectOptions} from './projectTasks'
 import {relocation} from './transfers'
 import {batchPlan,importReminders} from './taskActions'
 
+import {review,duplicateTasks} from './taskReview'
+import {reorderToday} from './today'
 let tab:Tab='pending'
 const opt:Options={...defaults}
 const folded=new Set<string>(),collapsed=new Set<string>()
@@ -25,7 +27,7 @@ function line(row:Row,j:number,today:string,d:Desk,selected:boolean){
   const source=opt.group!=='doc'&&!isTaskInbox(t.n)?nameOf(t.n):''
   const path=[source,context].filter(Boolean).join(' › ')
   return `<div class="planrow${done?' done':''}${selected?' selected':''}" data-row="${j}" data-level="${depth}" style="--level:${Math.min(6,depth)}">
-    <button class="ib task-grip" data-op="select" draggable="true" title="拖动排序或嵌套，点按多选" aria-pressed="${selected}" aria-label="选择任务">${i(selected?'CheckSquare':'GripVertical',15)}</button>
+    <button class="ib task-grip" data-op="select" draggable="true" title="${tab==='todayTasks'?'调整今天的显示顺序，点按多选':'拖动排序或嵌套，点按多选'}" aria-pressed="${selected}" aria-label="选择任务">${i(selected?'CheckSquare':'GripVertical',15)}</button>
     ${expandable?action('branch','ChevronDown','展开或折叠子任务',`aria-expanded="${!collapsed.has(t.key)}"`,14):'<span class="branch-gap"></span>'}
     <input type="checkbox" data-task="${j}" aria-label="${title}" ${done?'checked':''}>
     <div class="task-copy">
@@ -50,6 +52,7 @@ export function taskView(d:Desk,mode?:Tab){
   function loadView(){
     const standard=tab==='completed'?{group:'date',sort:'finished'}:tab==='laterTasks'?{group:'date'}:{}
     Object.assign(opt,defaults,standard,d.db.taskViews?.[tab])
+    if(tab==='todayTasks')opt.group='none'
   }
   function saveView(){
     (d.db.taskViews??={})[tab]={group:opt.group,sort:opt.sort}
@@ -59,6 +62,7 @@ export function taskView(d:Desk,mode?:Tab){
   leaveTaskView()
   d.section('任务',`<div class="task-actions">
     <button class="ib" data-cmd="reminders" title="提醒中心" aria-label="提醒中心">${i('Bell',16)}</button>
+    ${action('review','Clock3','任务回顾', '',17)}
     ${action('import','ListChecks','从 Apple 提醒事项导入','',18)}
     ${action('selectMode','CheckSquare','多选任务','aria-pressed="false"',17)}
     ${action('options','Settings2','排序、分组和筛选','',18)}
@@ -68,7 +72,7 @@ export function taskView(d:Desk,mode?:Tab){
       ${keys.map(k=>`<button data-cmd="${k}" aria-pressed="false">${tabs[k]}<small></small></button>`).join('')}
     </div><div class="bulk glass" hidden>
       <strong></strong><button data-bulk="all">全选</button><button data-bulk="complete">完成</button>
-      <button data-bulk="plan">改期与提醒</button><button data-bulk="move">移动</button><button data-bulk="stop">取消任务</button><button data-bulk="cancel">退出多选</button></div></div>
+      <button data-bulk="plan">改期与提醒</button><button data-bulk="move">移动</button><button data-bulk="copy">复制</button><button data-bulk="stop">取消任务</button><button data-bulk="cancel">退出多选</button></div></div>
     <div class="active-filters" hidden></div>
     <form class="task-entry sheet" hidden>
       ${i('Circle',18)}<input aria-label="新建任务" autocomplete="off" placeholder="输入任务，回车保存到任务收件箱" maxlength="500" required>
@@ -84,7 +88,7 @@ export function taskView(d:Desk,mode?:Tab){
   let anchor=-1,multi=false,all:Task[]=[],rows:Row[]=[],cursor=0,today=dayKey()
   let clickTimer=0,endEdit:(()=>void)|undefined,dragging:Task|undefined
   function badges(){
-    const totals=counts(all,today)
+    const totals=counts(all,today,tab==='laterTasks'?opt.group:d.db.taskViews?.laterTasks?.group)
     buttons.forEach((b,j)=>{
       const key=keys[j],chosen=key===tab
       b.setAttribute('aria-pressed',String(chosen))
@@ -123,7 +127,7 @@ export function taskView(d:Desk,mode?:Tab){
         continue
       }
       const closed=folded.has(id)
-      const icon=opt.group==='date'?'CalendarDays':opt.group==='tag'?'Hash':opt.group==='none'?'ListChecks':isTaskInbox(n)?'Inbox':n.date?'CalendarDays':'FileText'
+      const icon=opt.group==='date'||opt.group==='deadline'?'CalendarDays':opt.group==='tag'?'Hash':opt.group==='none'?'ListChecks':isTaskInbox(n)?'Inbox':n.date?'CalendarDays':'FileText'
       const go=opt.group==='doc'?(isTaskInbox(n)?'data-cmd="taskInbox"':`data-cmd="go" data-id="${esc(n.id)}"`):''
       list.insertAdjacentHTML('beforeend',`<section class="taskgroup sheet" data-group="${esc(id)}">
         <div class="group-head">
@@ -143,10 +147,10 @@ export function taskView(d:Desk,mode?:Tab){
   }
   function filters(){
     const el=$('.active-filters',root)
-    const rules=[opt.query,opt.tag&&'#'+opt.tag,opt.pinned&&'仅置顶',opt.group!=='doc'&&grouping[opt.group],opt.sort!=='manual'&&sorting[opt.sort],opt.showDone&&'含已完成'].filter(Boolean)
+    const rules=[opt.query,opt.tag&&'#'+opt.tag,opt.pinned&&'仅置顶',tab!=='todayTasks'&&opt.group!=='doc'&&grouping[opt.group],opt.sort!=='manual'&&sorting[opt.sort],opt.showDone&&'含已完成'].filter(Boolean)
     el.hidden=!rules.length
     el.innerHTML=`<span class="cut">${esc(rules.join(' · '))}</span><button>重置</button>`
-    $('button',el).onclick=()=>{Object.assign(opt,defaults);saveView();reset()}
+    $('button',el).onclick=()=>{Object.assign(opt,defaults,tab==='todayTasks'?{group:'none'}:{});saveView();reset()}
     $('[data-op=options]',root).setAttribute('aria-pressed',String(!!rules.length))
   }
   function clearSelection(){multi=false;anchor=-1;selected.clear()}
@@ -158,7 +162,7 @@ export function taskView(d:Desk,mode?:Tab){
       $('strong',bulk).textContent='已选 '+selected.size
       const restore=selected.size>0&&rows.every(r=>!selected.has(r.t.key)||completed(r.t))
       $('[data-bulk=complete]',bulk).textContent=restore?'恢复':'完成'
-      $$('[data-bulk=plan],[data-bulk=complete],[data-bulk=move],[data-bulk=stop]',bulk).forEach(b=>(b as HTMLButtonElement).disabled=!selected.size)
+      $$('[data-bulk=copy],[data-bulk=plan],[data-bulk=complete],[data-bulk=move],[data-bulk=stop]',bulk).forEach(b=>(b as HTMLButtonElement).disabled=!selected.size)
     }
     if(!multi&&!$('.selected',list))return
     for(const node of $$('.planrow',list)){
@@ -175,7 +179,7 @@ export function taskView(d:Desk,mode?:Tab){
     if(reload)all=d.tasks()
     today=dayKey()
     badges();filters()
-    rows=visibleRows(all,tab,opt,collapsed,today,d.db.taskInboxOrder)
+    rows=visibleRows(all,tab,opt,collapsed,today,tab==='todayTasks'?d.db.todayOrder:d.db.taskInboxOrder)
     const pins=opt.group==='doc'&&tab!=='taskInbox'?(d.db.taskPins||[]).filter(id=>d.get(id)):[]
     if(pins.length){
       const rank=new Map(pins.map((id,j)=>[id,j]))
@@ -221,8 +225,8 @@ export function taskView(d:Desk,mode?:Tab){
     const choices=(items:Record<string,string>,chosen:string)=>Object.entries(items).map(([k,v])=>`<option value="${esc(k)}" ${chosen===k?'selected':''}>${esc(v)}</option>`).join('')
     const el=pop(anchor,`<form class="task-options">
       <label>${i('Search',15)}<input type="search" name="query" autocomplete="off" placeholder="查找任务或备注" value="${esc(opt.query)}"></label>
-      <label>固定项目<select name="project"><option value="">选择文档…</option>${projectOptions(d)}</select></label>
-      <label>分组<select name="group">${choices(grouping,opt.group)}</select></label>
+      <label ${tab==='todayTasks'?'hidden':''}>固定项目<select name="project"><option value="">选择文档…</option>${projectOptions(d)}</select></label>
+      <label ${tab==='todayTasks'?'hidden':''}>分组<select name="group">${choices(tab==='laterTasks'?grouping:Object.fromEntries(Object.entries(grouping).filter(([k])=>k!=='deadline')),opt.group)}</select></label>
       <label>排序<select name="sort">${choices(sorting,opt.sort)}</select></label>
       <label>标签<select name="tag">${choices(Object.fromEntries([['','全部标签'],...tags.map(s=>[s,'#'+s])]),opt.tag)}</select></label>
       <label>仅置顶任务<input type="checkbox" name="pinned" ${opt.pinned?'checked':''}></label>
@@ -245,7 +249,7 @@ export function taskView(d:Desk,mode?:Tab){
       apply()
     }
     $('input',form).oninput=apply
-    $('button',form).onclick=()=>{Object.assign(opt,defaults);saveView();closePop();reset()}
+    $('button',form).onclick=()=>{Object.assign(opt,defaults,tab==='todayTasks'?{group:'none'}:{});saveView();closePop();reset()}
     form.onsubmit=e=>{e.preventDefault();apply();closePop()}
     $('input',form).focus()
   }
@@ -270,11 +274,12 @@ export function taskView(d:Desk,mode?:Tab){
       const items=rows.map(r=>r.t).filter(t=>selected.has(t.key))
       if(!items.length)return
       const commit=()=>{clearSelection();save(items)}
+      if(op==='copy')return duplicateTasks(d,items,refresh)
       if(op==='move')return sendTasks(d,items,refresh)
       if(op==='stop')return cancelTasks(d,items,refresh)
       if(op==='plan')return batchPlan(items,commit)
       const restore=items.every(completed)
-      for(const t of items)if(completed(t)===restore)toggle(t)
+      for(const t of deepestFirst(items))if(completed(t)===restore)toggle(t)
       return commit()
     }
     paintSelection()
@@ -291,6 +296,7 @@ export function taskView(d:Desk,mode?:Tab){
     added([inboxNote(title)])
   }
   $('[data-op=options]',root).onclick=e=>options(e.currentTarget as HTMLElement)
+  $('[data-op=review]',root).onclick=()=>review(d)
   $('[data-op=import]',root).onclick=()=>importReminders(d,notes=>added(notes,true))
   $('[data-op=selectMode]',root).onclick=()=>{if(multi)clearSelection();else multi=true;paintSelection()}
   bulk.onclick=e=>{const op=(e.target as Element).closest<HTMLElement>('[data-bulk]')?.dataset.bulk;if(op)batch(op)}
@@ -366,9 +372,10 @@ export function taskView(d:Desk,mode?:Tab){
       ['Plus','添加子任务',()=>subtask(node,t)],
       ['Pin',meta(t.block).pin?'取消置顶':'置顶任务',()=>{setMeta(t.block,{pin:!meta(t.block).pin});save([t])}],
       ['CalendarDays','日期与提醒',()=>schedule(t)],null,
-      prev?['IndentIncrease','缩进为上一项的子任务',()=>move(t,prev,'inside')]:null,
-      t.parent?['IndentDecrease','提升一级',()=>move(t,t.parent!,'after')]:null,
+      prev&&tab!=='todayTasks'?['IndentIncrease','缩进为上一项的子任务',()=>move(t,prev,'inside')]:null,
+      t.parent&&tab!=='todayTasks'?['IndentDecrease','提升一级',()=>move(t,t.parent!,'after')]:null,
       ['ArrowUpRight','定位到原文',()=>d.jump(t.n.id,t.block.attrs?.bid)],
+      ['Copy','复制任务和子任务',()=>duplicateTasks(d,[t],refresh)],
       ['ArrowUpRight','移动到…',()=>sendTasks(d,[t],refresh)],
       completed(t)?null:['X','取消任务',()=>cancelTasks(d,[t],refresh)],
       ['CheckSquare','多选',()=>choose(Number(node.dataset.row))]
@@ -432,7 +439,8 @@ export function taskView(d:Desk,mode?:Tab){
     if(box.dataset.task===undefined)return
     const j=Number(box.dataset.task),t=rows[j].t
     const keyboard=box.matches(':focus-visible')
-    toggle(t);d.persist(t.n)
+    if(!toggle(t)){box.checked=false;return}
+    d.persist(t.n)
     if(t.parent||t.children.length||info(t.block).repeat||opt.showDone||multi||today!==dayKey()){
       render(true)
     }else{
@@ -451,6 +459,10 @@ export function taskView(d:Desk,mode?:Tab){
     }
   }
   function move(t:Task,target:Task,where:Placement){
+    if(tab==='todayTasks'&&where!=='inside'){
+      reorderToday(d,t,target,where==='after')
+      opt.sort='manual';render();return
+    }
     if(!canMove(t,target))return toast('不能移到自身或自己的子任务下',true)
     if(where!=='inside'&&!t.parent&&!target.parent&&isTaskInbox(t.n)&&isTaskInbox(target.n)&&(t.n!==target.n||d.db.taskInboxOrder?.length)){
       const order=inboxOrder(all,d.db.taskInboxOrder).filter(key=>key!==t.key)
@@ -487,11 +499,11 @@ export function taskView(d:Desk,mode?:Tab){
   list.ondragover=e=>{
     const node=rowAt(e.target)
     unmark()
-    if(!node||!dragging||!canMove(dragging,item(node)))return
+    if(!node||!dragging||(tab==='todayTasks'?dragging===item(node):!canMove(dragging,item(node))))return
     e.preventDefault()
     if(e.dataTransfer)e.dataTransfer.dropEffect='move'
     const rect=node.getBoundingClientRect(),y=(e.clientY-rect.top)/rect.height
-    node.dataset.drop=y<.27?'before':y>.73?'after':'inside'
+    node.dataset.drop=tab==='todayTasks'?(y<.5?'before':'after'):y<.27?'before':y>.73?'after':'inside'
   }
   list.ondragleave=e=>{if(!(e.relatedTarget instanceof Element&&list.contains(e.relatedTarget)))unmark()}
   list.ondragend=()=>{unmark();dragging=undefined;$('.moving',list)?.classList.remove('moving')}
@@ -507,6 +519,7 @@ export function taskView(d:Desk,mode?:Tab){
     if(!root.isConnected||e.isComposing||e.defaultPrevented||!$('#layer').hidden||!$('#popup').hidden)return
     if((e.target as Element).closest?.('input,textarea,select,[contenteditable=true]'))return
     if(e.key==='Escape'&&multi){e.preventDefault();batch('cancel')}
+    if(e.metaKey&&e.key.toLowerCase()==='d'&&selected.size){e.preventDefault();batch('copy')}
     if(e.metaKey&&e.key.toLowerCase()==='a'){e.preventDefault();batch('all')}
   }
   document.addEventListener('keydown',keyboard)

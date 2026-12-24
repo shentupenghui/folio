@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import PDFKit
+import CoreText
 
 extension FolioApp {
     func renderDocument(_ kind:String,_ args:Fields,_ reply:@escaping Response)throws {
@@ -27,10 +28,11 @@ extension FolioApp {
                     out=png
                 }else{
                     let buffer=NSMutableData()
-                    var paper=CGRect(x:0,y:0,width:595.28,height:841.89)
+                    let sizes=["A4":CGSize(width:595.28,height:841.89),"Letter":CGSize(width:612,height:792),"A5":CGSize(width:419.53,height:595.28)]
+                    var paper=CGRect(origin:.zero,size:sizes[args["paper"] as? String ?? "A4"] ?? sizes["A4"]!)
                     guard let consumer=CGDataConsumer(data:buffer),let ctx=CGContext(consumer:consumer,mediaBox:&paper,nil) else{throw StorageError("无法写入 PDF。")}
                     let scale=paper.width/width
-                    for (start,end) in zip(cuts,cuts.dropFirst()){
+                    for (index,(start,end)) in zip(cuts,cuts.dropFirst()).enumerated(){
                         guard start>=0,end>start,end<=height else{throw StorageError("分页范围无效。")}
                         let page=try await snapshot(start,end)
                         let bounds=page.getBoxRect(.mediaBox)
@@ -42,6 +44,15 @@ extension FolioApp {
                         ctx.scaleBy(x:scale*width/bounds.width,y:scale*(end-start)/bounds.height)
                         ctx.drawPDFPage(page)
                         ctx.restoreGState()
+                        if args["numbers"] as? Bool == true{
+                            let text=NSAttributedString(string:"\(index+1) / \(cuts.count-1)",attributes:[
+                                .font:NSFont.monospacedDigitSystemFont(ofSize:9,weight:.regular),
+                                .foregroundColor:NSColor(white:0.35,alpha:1)])
+                            let line=CTLineCreateWithAttributedString(text)
+                            ctx.textMatrix = .identity
+                            ctx.textPosition=CGPoint(x:(paper.width-CTLineGetTypographicBounds(line,nil,nil,nil))/2,y:11)
+                            CTLineDraw(line,ctx)
+                        }
                         ctx.endPDFPage()
                     }
                     ctx.closePDF();out=buffer as Data
