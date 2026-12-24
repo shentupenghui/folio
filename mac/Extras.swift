@@ -41,7 +41,7 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
                     guard let when=row["when"] as? Double,let id=row["doc"] as? String,let bid=row["block"] as? String,
                           let title=row["text"] as? String,when/1000>Date().timeIntervalSince1970 else{return nil}
                     let body=UNMutableNotificationContent()
-                    body.title="折页 · 任务提醒";body.body=title;body.sound = .default
+                    body.title="折页 · 提醒";body.body=title;body.sound = .default
                     body.userInfo=["doc":id,"block":bid]
                     let parts=Calendar.current.dateComponents([.year,.month,.day,.hour,.minute,.second],from:Date(timeIntervalSince1970:when/1000))
                     return UNNotificationRequest(identifier:"task-"+id+"-"+bid,content:body,trigger:UNCalendarNotificationTrigger(dateMatching:parts,repeats:false))

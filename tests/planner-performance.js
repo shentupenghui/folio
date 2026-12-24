@@ -97,7 +97,24 @@ async function benchmarkPlanner(){
   }
   openCal()
   await runFrames('dates',j=>{if(j%3===0)press('.dates button:not(.outside)[data-day$="'+(j%6===0?'02':'03')+'"]')})
+  // Measure a clean, indexed library through the actual asynchronous search bridge.
+  await window.flushNotes()
+  const searches=[]
+  for(let j=-2;j<20;j++){
+    const t=performance.now()
+    window.doCommand('search')
+    const input=find('.global-find input')
+    input.value='核对项目时间与资料'
+    await input.oninput()
+    const hit=find('.global-find [data-hit]')
+    if(!hit?.textContent.includes('1 / 10'))throw Error('Search returned wrong hit count')
+    hit.getBoundingClientRect()
+    if(j>=0)searches.push(performance.now()-t)
+    window.doCommand('cancel')
+  }
+  searches.sort((a,b)=>a-b)
+  const search={median:searches[9],p95:searches[18],max:searches[19]}
   window.doCommand('today')
   if(!await window.flushNotes())throw new Error('Planner test failed to save')
-  return {standard,large,frames}
+  return {standard,large,frames,search}
 }

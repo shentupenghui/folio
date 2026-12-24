@@ -146,6 +146,32 @@ import Foundation
         precondition(!exists("collections/set.json"))
         print("PASS trash, restore, purge, addition, order, folder and collection update")
 
+        let additions=try object(Data(#"""
+        {
+          "dailyTemplate":"daily","reminders":[{"id":"independent","at":"2032-02-29T18:00","title":"复盘"}],
+          "collections":[{"id":"projects","name":"项目","view":"table",
+            "views":[{"id":"visible","name":"项目视图","view":"gallery","hidden":["ref"]}],
+            "columns":[{"id":"ref","type":"relation","choices":[],"name":"相关","target":"projects"}],
+            "entries":[{"doc":"a","fields":{"ref":"[\"b\"]"}},{"doc":"b","fields":{}}]}],
+          "blocks":[
+            {"type":"paragraph","attrs":{"bid":"alarm","remindAt":"2032-02-29T09:00"},"content":[{"type":"inlineMath","attrs":{"latex":"x^2"}}]},
+            {"type":"formula","attrs":{"bid":"display","latex":"\\frac{1}{2}"}},
+            {"type":"whiteboard","attrs":{"bid":"graph","scene":{"nodes":[{"id":"root","x":-90,"y":7,"kind":"box","text":"版本","color":1}],"links":[]}}},
+            {"type":"taskList","attrs":{"bid":"list"},"content":[{"type":"taskItem","attrs":{"bid":"review","plan":{"day":"2032-02-24","repeat":"custom","unit":"week","interval":2,"weekday":2}},"content":[{"type":"paragraph","attrs":{"bid":"title"}}]}]}
+          ]
+        }
+        """#.utf8))
+        for k in ["dailyTemplate","reminders","collections"]{newMeta[k]=additions[k]}
+        let blocks=additions["blocks"] as! [Fields]
+        let entry:Fields=["header":["id":"first","title":"新建","modified":6,"folder":""] as Fields,"blocks":blocks,"text":"版本"]
+        try push(["notes":[entry],"meta":newMeta])
+        let record=try Archive.check(bytes("documents/first.json"))
+        let content=(record["body"] as! Fields)["content"] as! [Fields]
+        let written=try canonical(["blocks":content])
+        let expectedBlocks=try canonical(["blocks":blocks])
+        precondition(written==expectedBlocks && exists("collections/projects.json"))
+        print("PASS portable formulas, scene, block and standalone reminders, repeat pattern, views and relations")
+
         let changeA=try change("a","本机未同步")
         let originalA=try bytes("documents/a.json")
         let rawPatch=String(decoding:try canonical(changeA),as:UTF8.self)

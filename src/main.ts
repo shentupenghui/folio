@@ -3,17 +3,19 @@ import {parseSpace,sample,fresh,nameOf,textOf,visit,dayKey,count,doc,p,packet,id
 import {createEditor,pickImage} from './editor'
 import {taskIndex} from './taskTree'
 import {versions} from './versions'
-import {design,applyDesign,templates,saveTemplate} from './design'
+import {design,applyDesign,templates,saveTemplate,newJournal,insertTemplate} from './design'
 import {branches,folderChain,folderPath,tagEditor,tags,matchesTag,getBlock} from './knowledge'
 import {assets} from './media'
 import {compose} from './remote'
-import {dayTasks,scheduleAlerts} from './planner'
+import {dayTasks} from './planner'
+import {scheduleAlerts,reminderCenter} from './reminders'
 import {leaveTaskView,taskView} from './tasksPanel'
 import {showCalendar,selectDate} from './calendar'
 import {bulkImport,chooseFolder,backups,backupLabel,type FolderStatus} from './library'
 import {graph} from './insights'
-import {clip,markPdf,openPdf,searchAssets} from './clips'
-import {printDoc} from './print'
+import {clip,markPdf,openPdf} from './clips'
+import {printDoc,exportHTML} from './print'
+import {quickOpen} from './quickOpen'
 import {collections} from './collections'
 
 let db:Workspace
@@ -63,7 +65,7 @@ async function flushNotes():Promise<boolean>{
   pending=new Set();metaDirty=false
   writing=native('save',change).then(state=>{
     folderStatus(state)
-    scheduleAlerts(tasks())
+    scheduleAlerts(db)
     announce(batch)
     saved=rev;problem='';return true
   }).catch(e=>{
@@ -205,7 +207,7 @@ function documentPage(n:Note){
     }
   }
   editor=createEditor(n,{
-    get,open:jump,notes:live,choose:fn=>search(fn),child:(title,body)=>{
+    get,open:jump,notes:live,template:fn=>insertTemplate(db,fn),choose:fn=>search(fn),child:(title,body)=>{
       const child={...fresh(title,n.folder,identify(body||doc(p()))),parent:n.id}
       db.notes.unshift(child);persist(child);sidebar();return child
     },
@@ -348,8 +350,9 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'tools':return menu(el!,[
       ['BookOpen','模板库',()=>command('templates')],['Tags','标签与筛选',()=>command('organize')],
       ['Paperclip','附件与收藏',()=>command('assets')],['Network','关系图谱',()=>command('graph')],
-      null,['Globe','网页剪藏',()=>command('clip')]
+      ['Bell','提醒中心',()=>command('reminders')],null,['Globe','网页剪藏',()=>command('clip')]
     ])
+    case 'reminders':return reminderCenter(desk)
     case 'bulk':return bulkImport(desk)
     case 'graph':return graph(desk)
 
@@ -408,13 +411,14 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'forward':if(future.length){history.push(page);go(future.pop()!,false)}return
   }
   if(!n){
-    if(['pdf','png','focus','reading','typewriter'].includes(key))toast('请先打开一篇文档')
+    if(['html','pdf','png','focus','reading','typewriter'].includes(key))toast('请先打开一篇文档')
     return
   }
   switch(key){
     case 'normal':return setMode('')
     case 'focus':case 'reading':case 'typewriter':return setMode(key)
     case 'viewMenu':return viewMenu(el!)
+    case 'html':return exportHTML(n).catch(fail)
     case 'png':case 'pdf':return printDoc(n,key)
     case 'ancestor':
       if(n.date){selectDate(n.date);return go('days')}
@@ -432,8 +436,9 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'design':return design(n,db,persist,resizeTitle)
     case 'cover':return covers(n)
     case 'more':return noteMenu(n,el!,true)
-    case 'share':return menu(el!,[['Image','导出 PNG 长图',()=>printDoc(n,'png')],['FileText','导出分页 PDF',()=>printDoc(n,'pdf'),'⌘ P'],['FileDown','导出 Markdown',exportNote,'⇧ ⌘ S']],true)
+    case 'share':return menu(el!,[['Image','导出 PNG 长图',()=>printDoc(n,'png')],['FileText','导出分页 PDF',()=>printDoc(n,'pdf'),'⌘ P'],['Globe','导出离线网页',()=>exportHTML(n).catch(fail)],['FileDown','导出 Markdown',exportNote,'⇧ ⌘ S']],true)
     case 'attach':case 'web':case 'blocklink':
+    case 'inlineMath':case 'formula':case 'whiteboard':case 'codeblock':case 'table':case 'insertTemplate':
     case 'bold':case 'italic':case 'underline':case 'link':case 'undo':case 'redo':return editor?.format(key)
   }
 }
@@ -518,7 +523,7 @@ async function boot(){
     const folderState=await native('ready')
     folderStatus(folderState)
     if(folderState.problem)toast(folderState.problem,true)
-    scheduleAlerts(tasks())
+    scheduleAlerts(db)
     if(db.split)await pane(db.split,'split')
   }catch(e){
     modal(`<h2>未能打开笔记</h2><p>${esc(e)}</p><footer><button id="folder">在访达中查看资料库</button></footer>`)
@@ -558,15 +563,18 @@ function daily(date=dayKey()){
   selectDate(date)
   const n=live().find(n=>n.date===date)
   if(n)return go(n.id)
-  const dt=new Date(date+'T12:00:00')
-  create('',{...fresh(dateString(dt.getTime())+' '+dt.toLocaleDateString('zh-CN',{weekday:'long'})),icon:'🗓️',date})
+  create('',newJournal(db,date))
   editor?.ed.commands.focus('start')
 }
 function search(pick?:(n:Note)=>void,prompt='选择要链接的文档'){
-  const el=modal(`<div class="query">${i('Search',20)}<input placeholder="${pick?prompt:'搜索标题、正文和标签'}" spellcheck="false"><kbd>esc</kbd></div><div class="results"></div>`,'searchbox')
+  if(!pick)return quickOpen(desk,()=>dirty===saved,id=>{filterFolder=id;go('folder')},(n,bid,terms)=>{
+    jump(n.id,bid)
+    if(bid)editor?.flash(bid,terms)
+  })
+  const el=modal(`<div class="query">${i('Search',20)}<input placeholder="${esc(prompt)}" spellcheck="false"><kbd>esc</kbd></div><div class="results"></div>`,'searchbox')
   const f=$<HTMLInputElement>('input',el),out=$('.results',el)
   let active=0,items:Note[]=[]
-  function choose(index:number){const n=items[index];if(n){dismiss();pick?pick(n):go(n.id)}}
+  function choose(index:number){const n=items[index];if(n){dismiss();pick!(n)}}
   function highlight(){
     $$('.result',out).forEach((it,j)=>it.classList.toggle('hot',active===j))
     $('.hot',out)?.scrollIntoView({block:'nearest'})
@@ -595,7 +603,6 @@ function search(pick?:(n:Note)=>void,prompt='选择要链接的文档'){
       return `<button class="result">${emoji(n.icon,20)}<div><b class="cut">${esc(nameOf(n))}</b><small class="cut">${esc(text.slice(start,start+80)||'空白文档')}</small></div>${i('CornerDownLeft',15)}</button>`
     }).join('')+(items.length?'':empty('Search','没有找到文档','试试其他关键词'))
     $$('.result',out).forEach((b,j)=>b.onclick=()=>choose(j));highlight()
-    if(q&&!pick)setTimeout(()=>{if(request===searchVersion&&el.isConnected)searchAssets(desk,q,out,()=>request===searchVersion&&el.isConnected)},230)
   }
   f.oninput=update;update();f.focus()
 }
@@ -703,7 +710,7 @@ async function replace(next:Workspace,adopt=false){
   if(next.split&&!next.notes.some(n=>n.id===next.split&&!n.deleted))next.split=undefined
   const state=await native('save',packet(next),{replacing:true,adopt})
   db=next;history.length=future.length=0;page='';prefs();go(db.last)
-  folderStatus(state);scheduleAlerts(tasks())
+  folderStatus(state);scheduleAlerts(db)
   if(db.split)await pane(db.split,'split')
   toast(adopt?'已切换笔记文件夹':'已恢复备份')
 }
@@ -798,6 +805,7 @@ function backlinks(n:Note){
   if(rows.length)$('.paper')?.insertAdjacentHTML('beforeend',`<div class="backlinks"><h3>${i('Link2',16)}链接到这里的文档</h3>${rows.join('')}</div>`)
 }
 function jump(id:string,bid?:string){
+  if(id==='@reminders')return reminderCenter(desk)
   if(!get(id))return toast('找不到文档',true)
   if(id!==page)go(id)
   else dismiss()
@@ -833,6 +841,7 @@ function announce(ids:Set<string>){
 }
 async function owner(req:any){
   const json=JSON.stringify,theme=document.documentElement.dataset.theme
+  if(req.op==='templates')return json({templates:db.templates})
   if(req.op==='list'){
     return json({theme,notes:live().sort(recent).map(({id,title,icon,folder,modified})=>({id,title,icon,folder,modified})),
       folders:db.folders.map(f=>({id:f.id,path:folderPath(db,f.id)}))})
@@ -850,7 +859,7 @@ async function owner(req:any){
     const old=c.mode==='append'?get(c.destination):c.mode==='daily'?live().find(it=>it.date===c.date):undefined
     if(c.mode==='append'&&!old)return json({ok:false,error:'原文档已删除，请重新选择'})
     if(c.mode==='note'&&c.destination&&!folder(c.destination))return json({ok:false,error:'该文件夹不存在'})
-    n=compose(c,old)
+    n=compose(c,old||(c.mode==='daily'?newJournal(db,c.date):undefined))
     if(!old)db.notes.unshift(n)
   }else if(req.op==='commit'){
     const existing=get(req.id)

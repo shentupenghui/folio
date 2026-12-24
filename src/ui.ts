@@ -18,12 +18,12 @@ export const emoji=(s?:string,size=17)=>s?`<span class="emoji" style="font-size:
 export const native= (action:string,value='',args:object={}):Promise<any> => (window as any).webkit.messageHandlers.folio.postMessage({action,value,...args})
 
 let timer=0
-export function toast(message:string,err=false){
+export function toast(message:string,err=false,duration=err?5800:2200){
   const el=$('#toast')
   el.hidden=false
   el.innerHTML=i(err?'AlertCircle':'Check',16)+esc(message)
   clearTimeout(timer)
-  timer=window.setTimeout(()=>el.hidden=true,err?5800:2200)
+  timer=window.setTimeout(()=>el.hidden=true,duration)
 }
 export const fail=(e:any)=>toast(e.message||String(e),true)
 

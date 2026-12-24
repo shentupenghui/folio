@@ -1,5 +1,5 @@
 import { $, $$, btn, esc, i, emoji, modal, ask, confirmAction, toast, dismiss } from './ui'
-import { fresh,doc,p,nameOf,uid,identify,textOf,type Workspace,type Note,type Design,type Template } from './model'
+import { fresh,doc,p,nameOf,uid,identify,textOf,visit,type Workspace,type Note,type Design,type Template } from './model'
 import type {JSONContent} from '@tiptap/core'
 
 const themes=[
@@ -89,22 +89,50 @@ export function saveTemplate(n:Note,db:Workspace,save:Save){
     save();toast('已存入模板库')
   },'模板名称','保存')
 }
+export function instantiate(t:Template){
+  const copy=structuredClone(t)
+  const body=identify(copy.body,true)
+  visit(body,b=>{
+    if(b.attrs)delete b.attrs.remindAt
+    if(b.type==='taskItem'){
+      b.attrs!.checked=false
+      delete b.attrs!.plan
+      if(b.attrs!.todo){delete b.attrs!.todo.apple;delete b.attrs!.todo.pin}
+    }
+  })
+  return {...fresh(copy.name,'',body),icon:copy.icon,style:copy.style,cover:copy.cover}
+}
+export function newJournal(db:Workspace,key:string):Note{
+  const t=[...builtins,...db.templates||[]].find(t=>t.id===db.dailyTemplate)
+  const n=t?instantiate(t):fresh()
+  n.title=new Date(key+'T12:00:00').toLocaleDateString('zh-CN',{dateStyle:'full'})
+  n.date=key;n.icon||='🗓️'
+  return n
+}
+export function insertTemplate(db:Pick<Workspace,'templates'>,insert:(body:JSONContent[])=>void){
+  const all=[...db.templates||[],...builtins]
+  const el=modal(`<h2>插入模板</h2><div class="results">${all.map(t=>`<button class="result">${emoji(t.icon)}<b class="cut">${esc(t.name)}</b>${i('Plus',15)}</button>`).join('')}</div>`,'template-insert')
+  $$('.result',el).forEach((button,j)=>button.onclick=()=>{dismiss();insert(instantiate(all[j]).body.content||[])})
+}
 export function templates(db:Workspace,save:Save,create:(n:Note)=>void){
   function tile(t:Template,custom=false){
     const theme=themes.find(a=>a[0]===t.style?.theme)||themes[0]
     return `<div class="template"><button data-tpl="${esc(t.id)}"><div style="background:${theme[2]};color:${theme[3]}">${emoji(t.icon,24)}<b>${esc(t.name)}</b><small>${esc(t.body.content?.map(textOf).filter(Boolean).slice(0,3).join('  ·  '))}</small></div><span>${i('Plus',15)}使用模板</span></button>${custom?`<button class="tpltrash" data-delete-tpl="${esc(t.id)}" title="删除模板">${i('Trash2',15)}</button>`:''}</div>`
   }
   const el=modal(`<div class="vtop">${i('BookOpen')}<h2>模板库</h2>${btn('X','cancel','关闭')}</div>
+    <label class="daily-template">${i('CalendarDays',17)}每日笔记默认模板<select id="dailyTemplate"><option value="">无</option>${[...db.templates||[],...builtins].map(t=>`<option value="${esc(t.id)}" ${t.id===db.dailyTemplate?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label>
     ${db.templates?.length?`<h3>我的模板</h3><div class="tplgrid">${db.templates.map(t=>tile(t,true)).join('')}</div>`:''}
     <h3>精选模板</h3><div class="tplgrid">${builtins.map(t=>tile(t)).join('')}</div>
     <p>通过文档右上角的「···」保存自己的模板。</p>`,'templates')
+  const daily=$<HTMLSelectElement>('#dailyTemplate',el)
+  daily.onchange=()=>{db.dailyTemplate=daily.value||undefined;save()}
   $$('[data-tpl]',el).forEach(b=>b.onclick=()=>{
     const t=[...builtins,...db.templates||[]].find(t=>t.id===b.dataset.tpl)!
-    const copy=structuredClone(t)
     dismiss()
-    create({...fresh(copy.name,'',identify(copy.body,true)),icon:copy.icon,style:copy.style,cover:copy.cover})
+    create(instantiate(t))
   })
   $$('[data-delete-tpl]',el).forEach(b=>b.onclick=()=>confirmAction('删除这个模板？','用该模板创建的文档会保留。','删除模板',()=>{
+    if(db.dailyTemplate===b.dataset.deleteTpl)delete db.dailyTemplate
     db.templates=db.templates?.filter(t=>t.id!==b.dataset.deleteTpl)
     save();templates(db,save,create)
   }))

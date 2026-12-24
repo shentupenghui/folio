@@ -7,16 +7,21 @@ import {Attachment,SiteCard,picture,inspectImage,webForm,attach,loadFiles,cardDa
 import {blockPicker,locate,previewLinks,quoteOf} from './knowledge'
 import {Placeholder} from '@tiptap/extensions'
 import {Markdown} from '@tiptap/markdown'
-import {Plugin,PluginKey} from '@tiptap/pm/state'
+import {NodeSelection,Plugin,PluginKey} from '@tiptap/pm/state'
 import {Decoration,DecorationSet} from '@tiptap/pm/view'
 import { $, $$, btn, esc, i, native, ask, menu, pop, closePop, toast, fail, type Icon } from './ui'
 import {nameOf,type Note} from './model'
 import {groupTypes} from './nodes'
+import {CodePanel} from './codePanel'
+import {Calculations} from './calculations'
+import {editMath,inlineMath,formula} from './formula'
+import {Whiteboard,editBoard} from './whiteboard'
 import {mountBlocks} from './blocks'
 import {styleCard,cardView,colors} from './cards'
 import {schedule,planEditor} from './planner'
 
 type Host={
+  template:(fn:(body:JSONContent[])=>void)=>void
   get:(id:string)=>Note|undefined,
   change:(value:JSONContent)=>void,
   child:(title:string,body?:JSONContent)=>Note,
@@ -53,6 +58,9 @@ const cmds:[string,Icon,string,string][]=[
   ['fold','ChevronsUpDown','折叠块','toggle fold'],['callout','TextQuote','提示框','callout'],
   ['motif','Rows3','装饰分割线','dots'],
   ['attach','Paperclip','文件附件','file pdf'],['web','Globe','网页收藏','site bookmark url'],
+  ['insertTemplate','BookOpen','模板','template'],
+  ['inlineMath','Type','行内公式','inline math latex'],['formula','Hash','独立公式','math latex'],
+  ['whiteboard','Network','白板','whiteboard mind map flowchart 思维导图 流程图'],
   ['blocklink','Link','引用内容块','block link'],
 ]
 export function createEditor(note:Note,host:Host){
@@ -97,12 +105,17 @@ export function createEditor(note:Note,host:Host){
     if(!ed.isDestroyed)ed.chain().focus().setImage({src}).run()
   }
   function insertMedia(content:JSONContent|JSONContent[]){
-    if(!ed.isDestroyed)ed.chain().focus().insertContent(content).run()
+    if(ed.isDestroyed||!ed.isEditable)return
+    const selection=ed.state.selection
+    if(selection instanceof NodeSelection&&selection.node.isAtom)
+      ed.chain().focus().insertContentAt(selection.to,content).run()
+    else ed.chain().focus().insertContent(content).run()
   }
   const ed:Editor=new Editor({
     element:$('#body'),content:note.body,
     extensions:[
       StarterKit.configure({link:{openOnClick:false,defaultProtocol:'https'},heading:{levels:[1,2,3]}}),
+      CodePanel,Calculations,inlineMath,formula,Whiteboard,
       TaskList,TaskItem.configure({nested:true}),TableKit.configure({table:{resizable:false}}),
       ...groupTypes,schedule,PDFRef,Highlight.configure({multicolor:true}),picture.configure({allowBase64:true}),Attachment.configure({openPDF}),SiteCard,card,internal,Markdown,
       Placeholder.configure({placeholder:({node})=>node.type.name==='paragraph'?'输入文字，或按 / 插入内容块':'',showOnlyCurrent:true,includeChildren:false})
@@ -228,12 +241,15 @@ export function createEditor(note:Note,host:Host){
       case 'pic':return pickImage(insertImage)
       case 'attach':return attach(insertMedia)
       case 'web':return webForm(insertMedia)
+      case 'insertTemplate':return host.template(insertMedia)
       case 'blocklink':return blockPicker(host.notes(),(n,id)=>insertMedia({type:'noteLink',attrs:{target:n.id,block:id}}))
       case 'bullet':return c.toggleBulletList().run()
       case 'number':return c.toggleOrderedList().run()
       case 'task':return c.toggleTaskList().run()
       case 'quote':return c.toggleBlockquote().run()
       case 'codeblock':return c.toggleCodeBlock().run()
+      case 'inlineMath':case 'formula':return editMath(key==='formula','',latex=>insertMedia({type:key,attrs:{latex}}))
+      case 'whiteboard':return editBoard(null,scene=>insertMedia({type:key,attrs:{scene}}))
       case 'table':return c.insertTable({rows:3,cols:3,withHeaderRow:true}).run()
       case 'hr':return c.setHorizontalRule().run()
       case 'motif':return c.insertContent({type:'horizontalRule',attrs:{motif:'stars'}}).run()
@@ -311,10 +327,19 @@ export function createEditor(note:Note,host:Host){
       return
     }
     const cell=(e.target as Element).closest('th,td')
-    if(!cell)return
+    if(!cell||!ed.isEditable)return
     e.preventDefault()
     ed.commands.setTextSelection(ed.view.posAtDOM(cell,0)+1)
     menu({left:e.clientX,top:e.clientY,bottom:e.clientY},[
+      ['Hash','编辑计算公式',()=>{
+        const p=ed.view.posAtDOM(cell,0),node=ed.state.doc.nodeAt(p-1)
+        if(!node||node.childCount!==1||!node.firstChild?.isTextblock)return toast('请在只有一行内容的单元格里输入公式')
+        const value=node.textContent
+        ask('计算公式 · 首行为第 1 行',value.startsWith('=')?value:'',s=>{
+          if(!s||ed.isDestroyed||node!==ed.state.doc.nodeAt(p-1))return
+          ed.view.dispatch(ed.state.tr.insertText(s.startsWith('=')?s:'='+s,p+1,p+node.nodeSize-3))
+        },'=SUM(A2:A5) 或 =AVERAGE(B2:B6)','应用')
+      }],
       ['Plus','下方添加行',()=>ed.chain().focus().addRowAfter().run()],
       ['Columns2','右侧添加列',()=>ed.chain().focus().addColumnAfter().run()],
       ['Minus','删除当前行',()=>ed.chain().focus().deleteRow().run()],
@@ -335,7 +360,24 @@ export function createEditor(note:Note,host:Host){
     $('.match.current',ed.view.dom)?.scrollIntoView({block:'center'})
     return {index:cur+1,total:hits.length}
   }
-  return {ed,format,find,locate:(id:string)=>locate(ed,id),dispose(){
+  function flash(bid:string,words:string[]){
+    const deco:Decoration[]=[]
+    ed.state.doc.descendants((node,pos)=>{
+      if(node.attrs.bid!==bid||!node.isTextblock)return
+      const text=node.textBetween(0,node.content.size,'',' ').toLowerCase()
+      for(const word of words){
+        let at=0
+        while(word&&(at=text.indexOf(word,at))>=0){
+          deco.push(Decoration.inline(pos+1+at,pos+1+at+word.length,{class:'match current'}))
+          at+=word.length
+        }
+      }
+    })
+    const set=DecorationSet.create(ed.state.doc,deco)
+    ed.view.dispatch(ed.state.tr.setMeta(highlights,set))
+    window.setTimeout(()=>{if(!ed.isDestroyed&&highlights.getState(ed.state)===set)ed.view.dispatch(ed.state.tr.setMeta(highlights,DecorationSet.empty))},2300)
+  }
+  return {ed,format,find,flash,locate:(id:string)=>locate(ed,id),dispose(){
     hideSlash();stopPreview();unmount();handle.hidden=tools.hidden=true;ed.destroy()
   }}
 }

@@ -13,6 +13,7 @@ final class DragBar: NSView {
 
 final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     let store = Storage(test:testing)
+    private var testCopied = ""
     lazy var portable=Portable(store,defaultFolder:testing ? store.root.deletingLastPathComponent().appendingPathComponent("Portable-"+UUID().uuidString,isDirectory:true):nil)
     lazy var extra=Extras(self)
 
@@ -68,6 +69,8 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         web.loadFileURL(index,allowingReadAccessTo:index.deletingLastPathComponent())
         if testing {
             if CommandLine.arguments.contains("--measure-frames") {
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps:true)
                 window.orderFrontRegardless()
             } else { window.orderBack(nil) }
             DispatchQueue.main.asyncAfter(deadline:.now()+75) { print("WKWebView test timed out"); exit(2) }
@@ -187,6 +190,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         add(file,"批量导入 Markdown 或 TextBundle…","","bulk")
         add(file,"网页剪藏…","","clip")
         file.addItem(.separator())
+        add(file,"导出离线网页…","","html")
         add(file,"导出 Markdown…","s","export",shift:true)
         add(file,"导出 PNG 长图…","","png")
         add(file,"导出分页 PDF…","p","pdf")
@@ -237,6 +241,11 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                     }else{try Data(raw.utf8).write(to:file,options:.atomic)}
                     reply(true,nil)
                 }
+            case "copyRef" where testing:
+                testCopied=raw
+                reply(true,nil)
+            case "testCopy" where testing:
+                reply(testCopied,nil)
             case "copyRef":
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(raw,forType:.string)
@@ -331,6 +340,38 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
             case "url":
                 if let url = URL(string:raw), ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
                 reply(true,nil)
+            case "mathCSS":
+                reply(try String(contentsOf:Bundle.main.resourceURL!.appendingPathComponent("web/math.css"),encoding:.utf8),nil)
+            case "htmlImage" where raw=="kyoto":
+                let image=try Data(contentsOf:Bundle.main.resourceURL!.appendingPathComponent("web/kyoto.png"))
+                reply("data:image/png;base64,"+image.base64EncodedString(),nil)
+            case "htmlImage":
+                guard source===web,raw.hasPrefix("folio-image://local/") else {throw StorageError("图片地址无效。")}
+                let file=try store.resource(raw)
+                let mime=file.pathExtension=="jpg" ? "jpeg":file.pathExtension
+                reply("data:image/"+mime+";base64,"+(try Data(contentsOf:file)).base64EncodedString(),nil)
+            case "exportHTML","exportCSV":
+                guard source===web else {throw StorageError("请在主窗口导出。")}
+                let csv=action=="exportCSV",suffix=csv ? ".csv":".html"
+                let bytes=Data(((csv ? "\u{FEFF}":"")+raw).utf8)
+                if testing {
+                    let url=store.root.appendingPathComponent("test"+suffix)
+                    try bytes.write(to:url,options:.atomic)
+                    reply(try String(contentsOf:url,encoding:.utf8),nil)
+                    return
+                }
+                let panel=NSSavePanel()
+                let name=(obj["name"] as? String ?? "文档").components(separatedBy:CharacterSet(charactersIn:"/:")).joined(separator:"-")
+                panel.nameFieldStringValue=String(name.prefix(80))+suffix
+                panel.beginSheetModal(for:window){ [weak self] result in
+                    guard result == .OK,let url=panel.url,let self=self else {reply(false,nil);return}
+                    do {
+                        let root=self.store.root.resolvingSymlinksInPath().standardizedFileURL
+                        guard !url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent).standardizedFileURL.path.hasPrefix(root.path+"/") else {throw StorageError("请将导出的文件保存在资料库目录之外。")}
+                        try bytes.write(to:url,options:.atomic)
+                        reply(true,nil)
+                    }catch{reply(nil,error.localizedDescription)}
+                }
             case "export","backup":
                 if testing {
                     let url = store.root.appendingPathComponent(action == "export" ? "test.md" : "test.json")
@@ -426,7 +467,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                     case .failure(let error):reply(nil,error.localizedDescription)
                     }
                 }
-            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted","taskDetail","taskTree","taskBatch","taskImport"].contains(raw):
+            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted","taskDetail","taskTree","taskBatch","taskImport","canvas12","code12","search12","sets12","rem12"].contains(raw):
                 let target=raw=="quick" ? quick?.view:raw=="split" ? split?.view:web
                 guard let target=target else {reply(false,nil);return}
                 target.takeSnapshot(with:nil){ image,_ in

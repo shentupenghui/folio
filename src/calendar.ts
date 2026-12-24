@@ -1,6 +1,9 @@
 import type {Desk} from './main'
-import {$,$$,ask,esc,i,native,type Icon} from './ui'
+import {plans} from './taskTree'
+import {openTaskPicker} from './taskPicker'
+import {$,$$,ask,esc,i,native,modal,dismiss,toast,type Icon} from './ui'
 import {dayKey,doc,fresh,identify,nameOf,p,textOf,type Note} from './model'
+import {newJournal} from './design'
 import {trail,progress} from './taskTree'
 import {countTasks,info,label,planEditor,toggle,type Task} from './planner'
 
@@ -20,7 +23,8 @@ export function selectDate(date:string){
 function journal(d:Desk,date:string){
   const found=d.live().find(n=>n.date===date)
   if(found)return found
-  const value:Note={...fresh(localDate(date).toLocaleDateString('zh-CN',{dateStyle:'full'}),'',doc()),date,icon:'🗓️'}
+  const value=newJournal(d.db,date)
+  if(value.body.content?.length===1&&value.body.content[0].type==='paragraph'&&!value.body.content[0].content?.length)value.body.content=[]
   d.db.notes.unshift(value)
   return value
 }
@@ -122,13 +126,14 @@ export function showCalendar(d:Desk){
     }
     if(focus)$('[aria-pressed=true]',dates)?.focus({preventScroll:true})
   }
-  function step(offset:number){
+  function adjacent(offset:number){
     const dt=localDate(selected),day=dt.getDate()
     dt.setDate(1)
     dt.setMonth(dt.getMonth()+offset)
     dt.setDate(Math.min(day,new Date(dt.getFullYear(),dt.getMonth()+1,0).getDate()))
-    move(dayKey(dt))
+    return dayKey(dt)
   }
+  const step=(offset:number)=>move(adjacent(offset))
   $('#prevMonth',root).onclick=()=>step(-1)
   $('#nextMonth',root).onclick=()=>step(1)
   $('#goToday',root).onclick=()=>move(dayKey())
@@ -226,6 +231,65 @@ export function showCalendar(d:Desk){
       if(key){move(key,true);agenda.scrollIntoView({block:'nearest'})}
     }
   }
+  let drag:Task|undefined
+  function reschedule(task:Task,key:string){
+    const old={...info(task.block)},next={...old,day:key}
+    if(old.day===key)return
+    delete next.anchor
+    const apply=(plan:typeof old)=>{
+      const original=selected
+      task.block.attrs={...task.block.attrs,plan}
+      save(task.n)
+      move(plan.day||plan.due||key)
+      toast('已更新任务安排',false,6500)
+      const bar=$('#toast')
+      bar.insertAdjacentHTML('beforeend','<button class="undo-plan">撤销</button>')
+      $('.undo-plan',bar).onclick=()=>{
+        if(!root.isConnected||info(task.block)!==plan)return toast('任务已有更改，无法撤销')
+        task.block.attrs={...task.block.attrs,plan:old}
+        save(task.n);move(original);bar.hidden=true
+      }
+    }
+    const check=()=>{
+      if(next.due&&next.due<key||next.alert&&next.alert!==old.alert&&new Date(next.alert).getTime()<=Date.now())
+        openTaskPicker(label(task.block),next,plans,apply)
+      else apply(next)
+    }
+    if(!old.alert)return check()
+    const date=localDate(old.alert.slice(0,10)),start=localDate(old.day||old.due||selected)
+    date.setDate(date.getDate()+Math.round((localDate(key).getTime()-start.getTime())/86400000))
+    const shifted=dayKey(date)+old.alert.slice(10)
+    const el=modal(`<h2>同时移动提醒？</h2><p>计划日期改为 ${key}，原提醒是 ${esc(old.alert.replace('T',' '))}。</p>
+      <footer><button data-cmd="cancel">取消</button><button data-keep>保留提醒</button><button class="primary">改为 ${esc(shifted.replace('T',' '))}</button></footer>`)
+    $('[data-keep]',el).onclick=()=>{dismiss();check()}
+    $('.primary',el).onclick=()=>{dismiss();next.alert=shifted;check()}
+  }
+  const clearHover=()=>$('.drop-day',root)?.classList.remove('drop-day')
+  for(const [selector,offset] of [['#prevMonth',-1],['#nextMonth',1]] as const){
+    const button=$(selector,root)
+    button.ondragover=e=>{if(drag){e.preventDefault();button.classList.add('drop-day')}}
+    button.ondragleave=clearHover
+    button.ondrop=e=>{
+      if(!drag)return
+      e.preventDefault();clearHover()
+      const task=drag;drag=undefined
+      reschedule(task,adjacent(offset))
+    }
+  }
+  dates.ondragover=e=>{
+    if(!drag)return
+    const day=(e.target as Element).closest('[data-day]')
+    clearHover()
+    if(day){e.preventDefault();day.classList.add('drop-day');if(e.dataTransfer)e.dataTransfer.dropEffect='move'}
+  }
+  dates.ondragleave=clearHover
+  dates.ondrop=e=>{
+    const key=(e.target as Element).closest<HTMLElement>('[data-day]')?.dataset.day
+    if(!drag||!key)return
+    e.preventDefault();clearHover()
+    const task=drag;drag=undefined
+    reschedule(task,key)
+  }
   function paintAgenda(){
     const dt=localDate(selected),note=entries.get(selected)
     const planned=(byDate.get(selected)||[]).slice().sort((a,b)=>Number(!!a.block.attrs?.checked)-Number(!!b.block.attrs?.checked))
@@ -249,6 +313,16 @@ export function showCalendar(d:Desk){
         save(n)
       },'任务会写入当天的每日笔记','添加')
     }
+    $$('.calendar-task',agenda).forEach((row,j)=>{
+      if(planned[j].block.attrs?.checked)return
+      row.draggable=true
+      row.ondragstart=e=>{
+        if(!e.dataTransfer)return
+        drag=planned[j];e.dataTransfer.effectAllowed='move'
+        e.dataTransfer.setData('application/x-folio-calendar',drag.key)
+      }
+      row.ondragend=()=>{clearHover();drag=undefined}
+    })
     $$('[data-check]',agenda).forEach((b,j)=>b.onchange=()=>{const task=planned[j];toggle(task);save(task.n)})
     $$('[data-arrange]',agenda).forEach((b,j)=>b.onclick=()=>{
       const task=planned[j]

@@ -2,7 +2,7 @@ import { $, $$, i, esc, btn, modal, toast, dismiss, native, fail } from './ui'
 import {dayKey,doc,p,uid,fresh,nameOf,identify,type Note} from './model'
 import {createEditor} from './editor'
 import {loadFiles,attach,safeURL,cardData} from './media'
-import {applyDesign} from './design'
+import {applyDesign,insertTemplate} from './design'
 import type {JSONContent} from '@tiptap/core'
 import {splitTags} from './knowledge'
 
@@ -199,7 +199,7 @@ export async function remote({id,kind}:{id:string,kind:string}){
     size();window.onresize=size
     field.oninput=()=>{n.title=field.value;titleBar.textContent=nameOf(n);size();changedDoc()}
     field.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'){e.preventDefault();ed?.ed.commands.focus('start')}}
-    ed=createEditor(n,{get:lookup,notes:()=>notes,open:switchPage,choose,change:body=>{n.body=body;changedDoc()},child:(title,body)=>{
+    ed=createEditor(n,{get:lookup,notes:()=>notes,template:async fn=>insertTemplate(await send('templates'),fn),open:switchPage,choose,change:body=>{n.body=body;changedDoc()},child:(title,body)=>{
       const child={...fresh(title,n.folder,identify(body||doc(p()))),parent:n.id}
       children.push(child);notes.unshift(child);changedDoc();return child
     }})

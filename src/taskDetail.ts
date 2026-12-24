@@ -3,14 +3,16 @@ import StarterKit from '@tiptap/starter-kit'
 import Highlight from '@tiptap/extension-highlight'
 import type {Desk} from './main'
 import {$,$$,btn,dismiss,esc,fail,i,modal,native,toast} from './ui'
+import {inlineMath} from './formula'
 import {doc,identify,nameOf,p,textOf} from './model'
 import {attach,safeURL} from './media'
 import {splitTags} from './knowledge'
-import {addChild,completed,info,label,meta,plans,renameTask,setMeta,taskIndex,trail,type Task} from './taskTree'
+import {addChild,completed,info,label,meta,plans,repeatText,renameTask,setMeta,taskIndex,trail,type Task} from './taskTree'
 import {toggle} from './planner'
 import {openTaskPicker} from './taskPicker'
 
 export function rich(block:Block,d:Desk):string{
+  if(block.type==='inlineMath')return esc(block.attrs?.latex)
   if(block.type==='hardBreak')return ' · '
   if(block.type==='noteLink')return `<span class="task-ref">${esc(nameOf(d.get(block.attrs?.target)))}</span>`
   if(block.type==='pdfRef')return `<span class="task-ref">${esc(block.attrs?.name)} · ${esc(block.attrs?.page)}</span>`
@@ -61,7 +63,7 @@ export function titleEditor(el:HTMLElement,block:Block,d:Desk,onKey?:(e:Keyboard
   })
   const ed=new Editor({element:el,content:doc(block),extensions:[
     StarterKit.configure({document:false,heading:false,blockquote:false,codeBlock:false,bulletList:false,listItem:false,orderedList:false,listKeymap:false,horizontalRule:false,link:{openOnClick:false}}),
-    Node.create({name:'doc',topNode:true,content:'paragraph'}),Highlight.configure({multicolor:true}),ref,pdf
+    Node.create({name:'doc',topNode:true,content:'paragraph'}),Highlight.configure({multicolor:true}),ref,pdf,inlineMath
   ],editorProps:{attributes:{'aria-label':el.getAttribute('aria-label')||'任务标题',class:'task-rich'},
     handleKeyDown:(view,e)=>{
       if(e.isComposing||e.keyCode===229)return false
@@ -134,7 +136,7 @@ export function taskDetail(d:Desk,t:Task,save:()=>void){
   const media=$('.task-media',el)
   function refresh(){
     const a=info(draft),r=a.repeat
-    $('span',schedule).textContent=[a.day&&'计划 '+a.day,a.due&&'截止 '+a.due,a.alert?.replace('T',' '),r&&plans[r]].filter(Boolean).join(' · ')||'日期、提醒与重复'
+    $('span',schedule).textContent=[a.day&&'计划 '+a.day,a.due&&'截止 '+a.due,a.alert?.replace('T',' '),r&&repeatText(a)].filter(Boolean).join(' · ')||'日期、提醒与重复'
     pin.setAttribute('aria-pressed',String(!!meta(draft).pin))
     media.innerHTML=preview(draft,true)
     const children=taskIndex([note])[0].children

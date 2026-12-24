@@ -1,5 +1,5 @@
 import {dayKey} from './model'
-import type {Plan} from './planner'
+import {repeatText,type Plan} from './taskTree'
 import {$,$$,btn,dismiss,esc,i,modal,native} from './ui'
 
 type Field='day'|'due'
@@ -51,6 +51,10 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
       <label class="pick-row">${i('Repeat2',16)}重复<span></span>${i('ChevronsUpDown',14)}
         <select aria-label="重复" id="repeat">${Object.entries(plans).map(([k,s])=>`<option value="${k}">${s}</option>`).join('')}</select>
       </label>
+      <div class="repeat-custom" hidden>每<input type="number" min="1" max="999" step="1" aria-label="重复间隔">
+        <select aria-label="周期单位"><option value="day">天</option><option value="week">周</option><option value="month">个月</option><option value="year">年</option></select>
+        <select aria-label="重复星期">${[1,2,3,4,5,6,0].map(n=>`<option value="${n}">星期${'日一二三四五六'[n]}</option>`).join('')}</select>
+      </div>
     </div>
     <div class="pick-warning" role="alert"></div>
     <div class="pick-actions"><button class="reset">清除安排</button><button class="primary">完成</button></div>`,'planbox',nested)
@@ -58,6 +62,8 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
   const grid=$('.pick-grid',el),month=$('.pick-month',el),warning=$(':scope > .pick-warning',el)
   const repeat=$<HTMLSelectElement>('#repeat',el),done=$<HTMLButtonElement>('.primary',el)
   const alarm=$('.pick-alarm .pick-row',el),options=$('#alarm-options',el),time=$<HTMLInputElement>('input',options)
+  const custom=$('.repeat-custom',el),interval=$<HTMLInputElement>('input',custom)
+  const [unit,weekday]=$$('select',custom) as HTMLSelectElement[]
   const reset=$<HTMLButtonElement>('.reset',el)
   const hasPlan=()=>Boolean(draft.day||draft.due||draft.alert||(draft.repeat&&draft.repeat!=='none'))
   const invalidRange=()=>draft.day&&draft.due&&draft.due<draft.day
@@ -103,7 +109,14 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
       $('[data-clear='+key+']',el).hidden=!value
     }
     repeat.value=draft.repeat||'none'
-    $('label.pick-row span',el).textContent=plans[repeat.value]
+    custom.hidden=repeat.value!=='custom'
+    if(!custom.hidden){
+      if(document.activeElement!==interval)interval.value=String(draft.interval??1)
+      unit.value=draft.unit||'day'
+      weekday.hidden=unit.value!=='week'
+      weekday.value=String(draft.weekday??noon(draft.day||draft.due||dayKey()).getDay())
+    }
+    $('label.pick-row span',el).textContent=repeatText(draft)
     repeat.parentElement!.classList.toggle('configured',repeat.value!=='none')
     const when=draft.alert
     $('span',alarm).textContent=when?describe(when.slice(0,10))+' '+when.slice(11,16):'未设置'
@@ -162,7 +175,18 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
     render()
     alarm.focus()
   }
-  repeat.onchange=()=>{draft.repeat=repeat.value;render()}
+  repeat.onchange=()=>{
+    draft.repeat=repeat.value
+    delete draft.unit;delete draft.weekday;delete draft.interval
+    if(repeat.value==='custom'){draft.interval=2;draft.unit='week';draft.weekday=noon(draft.day||draft.due||dayKey()).getDay()}
+    render()
+  }
+  function updatePattern(){
+    draft.unit=unit.value;draft.interval=Number(interval.value)
+    draft.weekday=unit.value==='week'?Number(weekday.value):undefined
+    render()
+  }
+  interval.oninput=updatePattern;unit.onchange=weekday.onchange=updatePattern
   function closeAlarmOutside(e:Event){
     if(!options.hidden&&!(e.target as Element).closest('.pick-alarm,.pick-actions .primary'))showAlarm(false)
   }
@@ -210,6 +234,7 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
   }
   done.onclick=async()=>{
     if(invalidRange()||done.disabled)return
+    if(!custom.hidden&&(!interval.value||!interval.reportValidity())){interval.focus();return}
     if(editingTime){
       if(!time.reportValidity())return
       setAlarm(time.value)
@@ -217,7 +242,7 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
     }
     showAlarm(false)
     const next:Plan={...draft}
-    if(next.day!==original.day||(!next.day&&next.due!==original.due)||next.repeat!==original.repeat)delete next.anchor
+    if(next.day!==original.day||(!next.day&&next.due!==original.due)||next.repeat!==original.repeat||next.unit!==original.unit)delete next.anchor
     if(next.alert&&next.alert!==original.alert){
       if(!(new Date(next.alert).getTime()>Date.now())){
         warning.textContent='请选择未来的提醒时间'

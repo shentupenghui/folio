@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [产品介绍](PRODUCT.md) · [使用指南](GUIDE.md) · [多平台计划](ROADMAP.md)
 
-本页描述 1.11 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
+本页描述 1.12 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
 
 ## 获取和构建
 
@@ -34,6 +34,11 @@ bash build.sh
 | [src/taskTree.ts](../src/taskTree.ts)、[src/tasksPanel.ts](../src/tasksPanel.ts) | 任务树索引、筛选、排序、拖放、选区及分批渲染 |
 | [src/taskDetail.ts](../src/taskDetail.ts)、[src/taskActions.ts](../src/taskActions.ts) | 富文本标题与备注、附件、详情草稿、批量改期、提醒事项导入 |
 | [src/planner.ts](../src/planner.ts)、[src/taskPicker.ts](../src/taskPicker.ts)、[src/calendar.ts](../src/calendar.ts) | 重复任务、日期与提醒、每日笔记和日程视图 |
+| [src/quickOpen.ts](../src/quickOpen.ts)、[src/design.ts](../src/design.ts) | 查询解析、命中分页与定位、每日模板实例化 |
+| [src/reminders.ts](../src/reminders.ts) | 汇总独立、任务和段落提醒，与原生通知队列对接 |
+| [src/collections.ts](../src/collections.ts) | 保存视图、派生反向字段、合集中多选和 CSV 编码 |
+| [src/codePanel.ts](../src/codePanel.ts)、[src/calculations.ts](../src/calculations.ts) | 代码视图和按单元格依赖计算的展示值 |
+| [src/formula.ts](../src/formula.ts)、[src/whiteboard.ts](../src/whiteboard.ts)、[src/print.ts](../src/print.ts) | KaTeX、白板 SVG、静态网页、PDF 与长图的内容快照 |
 | [src/remote.ts](../src/remote.ts)、[mac/Workspace.swift](../mac/Workspace.swift) | 快速记录、分屏与独立窗口，主窗口负责归并写入 |
 | [mac/Storage.swift](../mac/Storage.swift)、[mac/Library.swift](../mac/Library.swift) | 本机资源、SQLite 事务、检索、快照与版本 |
 | [mac/Portable.swift](../mac/Portable.swift)、[mac/FolderBackup.swift](../mac/FolderBackup.swift)、[mac/Vault.swift](../mac/Vault.swift) | 分文件资料夹、自动备份、备份格式及校验 |
@@ -71,6 +76,15 @@ bash build.sh
 
 **改动资料库**　先构造旧格式和异常输入，验证旧版读取、写入中断、外部修改和恢复路径。旧版本数据无法无损读取时保留原文件并反馈。变更依赖时同步更新 `package.json` 和锁文件。
 
+## 1.12 数据兼容与导出
+
+- 文档仍为一篇一个 JSON，目录格式 2。`workspace.json` 内的 `workspace.dailyTemplate` 是模板 ID，`workspace.reminders` 为独立提醒列表。`attrs.remindAt` 在内容块上，任务继续用 `attrs.plan.alert`。`repeat: "custom"` 配合 `interval`、`unit` 和可选的 `weekday`，星期日为 0。通知队列按时间排序，将最近 60 项交给 macOS。
+- 合集的 `views` 保存布局、隐藏列、筛选、分组和排序的快照。`multi`、`relation` 的单元格仍是字符串，内容分别为选项名数组、目标文档 ID 数组的 JSON 编码。关联列的 `target` 指向目标合集。反向字段按目标 ID 推导，反向编辑会写回源条目。
+- `codeBlock.attrs.language` 与代码文本是持久数据。语法高亮和计算结果都是 ProseMirror 装饰。公式由受限的表达式解析器求值，按不可变表格节点缓存，禁止执行脚本。单元格引用按坐标读取，范围内合并的同一格只计算一次。
+- `inlineMath` 与 `formula` 保存 `attrs.latex`，分别属于行内和块级节点。`whiteboard.attrs.scene` 的 `nodes` 保存 ID、画布坐标、形状、颜色编号和文字，`links` 保存起止 ID。预览与输出使用同一份 SVG。桌面客户端尚未升级时请避免用旧版编辑这些文档。
+- `bundle.mjs` 将 KaTeX 的 WOFF2 字体嵌入本地 CSS，并生成第三方声明。离线网页使用标签及属性允许列表，拒绝脚本，引用的本地图片经 Swift 校验路径并编码。导出不会自动嵌入普通文件或其他笔记的正文。CSV 带 UTF-8 BOM，文本中可能被表格软件解释为公式的前缀会转义。
+- 测试模式下 `exportHTML`、`exportCSV` 的原生处理器写入隔离目录并读回内容供断言。复制代码用测试内存模拟剪贴板。界面验证没有请求真实通知或读取用户的系统提醒事项。
+
 ## 运行测试
 
 从仓库根目录执行。先完成构建。图形界面测试需要已登录的 macOS 桌面会话。Swift 存储测试会创建临时资料库。
@@ -99,7 +113,7 @@ node tests/benchmark.mjs
 ./build/PlannerBench.app/Contents/MacOS/Folio --self-test --measure-frames
 ```
 
-脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`frames` 为动画回调间隔。详见[1.11 验证记录](TASKS-1.11.md)和[1.10 性能报告](../Planner-1.10.md)。
+脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`frames` 为动画回调间隔，窗口被遮挡时会记录 `occluded`。`search` 记录打开快速搜索、输入中文查询、等待索引返回到首批命中完成布局的耗时。详见[1.12 新功能与验证](FEATURES-1.12.md)、[1.11 验证记录](TASKS-1.11.md)和[1.10 性能报告](../Planner-1.10.md)。
 
 ## 打包检查
 

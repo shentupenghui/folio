@@ -29,6 +29,8 @@ export type Workspace = {
   version:1, notes:Note[], folders:Folder[], last:string, name:string,
   theme:'light'|'dark'|'auto', font:'sans'|'serif', wide:boolean,
   sidebar:boolean, size:number
+  reminders?:import('./reminders').Reminder[]
+  dailyTemplate?:string
   taskInboxOrder?:string[]
   collections?:import('./collections').Collection[]
   tabs?:string[],split?:string,filters?:{id:string,name:string,query:string}[]
@@ -37,13 +39,24 @@ export type Workspace = {
 export const uid = () => crypto.randomUUID()
 export const dayKey = (date=new Date()) => [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-')
 export const nameOf = (n?:Note) => n?.title.trim() || '无标题文档'
-export const textOf = (n:Block):string => n.text ?? (n.type==='attachment'?n.attrs?.name:n.type==='siteCard'?[n.attrs?.title,n.attrs?.url,n.attrs?.description].join(' '):n.type==='image'?n.attrs?.alt:n.content?.map(textOf).join(['paragraph','heading'].includes(n.type||'')?'':' ')) ?? ''
+export function textOf(n:Block):string{
+  if(n.text!==undefined)return n.text
+  const a=n.attrs
+  switch(n.type){
+    case 'inlineMath':case 'formula':return a?.latex||''
+    case 'whiteboard':return Array.isArray(a?.scene?.nodes)?a.scene.nodes.map((v:{text:string})=>v?.text).join(' '):''
+    case 'attachment':return a?.name||''
+    case 'siteCard':return [a?.title,a?.url,a?.description].join(' ')
+    case 'image':return a?.alt||''
+    default:return n.content?.map(textOf).join(n.type==='paragraph'||n.type==='heading'?'':' ')||''
+  }
+}
 export const count = (n:Block) => textOf(n).replace(/\s/g,'').length
 export function visit(n:Block,each:(node:Block)=>void) { each(n); n.content?.forEach(it=>visit(it,each)) }
 export function identify(body:Block,renew=false){
   const seen=new Set<string>()
   visit(body,b=>{
-    if(!b.type||['doc','text','hardBreak','noteLink','pdfRef'].includes(b.type))return
+    if(!b.type||['doc','text','hardBreak','noteLink','pdfRef','inlineMath'].includes(b.type))return
     b.attrs??={}
     if(renew||typeof b.attrs.bid!=='string'||!b.attrs.bid||seen.has(b.attrs.bid))b.attrs.bid=uid()
     seen.add(b.attrs.bid)
@@ -106,14 +119,26 @@ export function sample():Workspace {
 export function parseSpace(raw:string):Workspace {
   const w:Workspace=JSON.parse(raw)
   const idOK=(id:string)=>typeof id==='string' && /^[a-zA-Z0-9_-]+$/.test(id)
+  function validCollection(c:import('./collections').Collection){
+    const validView=(v:Pick<typeof c,'view'|'hidden'|'query'>)=>['table','board','gallery'].includes(v.view)
+      &&(!v.hidden||Array.isArray(v.hidden)&&v.hidden.every(idOK))&&(!v.query||typeof v.query==='string')
+    return idOK(c.id)&&typeof c.name==='string'&&validView(c)
+      &&Array.isArray(c.entries)&&c.entries.every(e=>idOK(e.doc)&&e.fields&&typeof e.fields==='object')
+      &&Array.isArray(c.columns)&&c.columns.every(f=>idOK(f.id)&&typeof f.name==='string'
+        &&['text','date','number','url','check','select','multi','relation'].includes(f.type)
+        &&Array.isArray(f.choices)&&f.choices.every(s=>typeof s==='string')&&(f.type!=='relation'||idOK(f.target!)))
+      &&(!c.views||Array.isArray(c.views)&&c.views.every(v=>idOK(v.id)&&typeof v.name==='string'&&validView(v)))
+  }
   if (w.version!==1 || !Array.isArray(w.notes) || !Array.isArray(w.folders) || typeof w.name!=='string'
     || !w.notes.every(n=>idOK(n.id)&&typeof n.title==='string'&&n.body?.type==='doc'&&Array.isArray(n.body.content)&&Number.isFinite(n.modified))
     || !w.folders.every(f=>idOK(f.id)&&typeof f.name==='string'&&(!f.parent||idOK(f.parent)))
     || !w.notes.every(n=>!n.tags||(Array.isArray(n.tags)&&n.tags.every(t=>typeof t==='string')))
+    || (w.dailyTemplate!==undefined&&!idOK(w.dailyTemplate))
+    || (w.reminders!==undefined&&(!Array.isArray(w.reminders)||!w.reminders.every(r=>idOK(r.id)&&typeof r.title==='string'&&typeof r.at==='string')))
     || (w.taskInboxOrder!==undefined&&(!Array.isArray(w.taskInboxOrder)||!w.taskInboxOrder.every(k=>typeof k==='string')))
     || (w.tabs!==undefined&&(!Array.isArray(w.tabs)||!w.tabs.every(idOK)))
     || (w.split!==undefined&&!idOK(w.split))
-    || (w.collections!==undefined&&(!Array.isArray(w.collections)||!w.collections.every(c=>idOK(c.id)&&typeof c.name==='string'&&Array.isArray(c.columns)&&Array.isArray(c.entries)&&c.entries.every(e=>idOK(e.doc)&&e.fields&&typeof e.fields==='object')&&c.columns.every(f=>idOK(f.id)&&['text','date','number','url','check','select'].includes(f.type)&&Array.isArray(f.choices)))))
+    || (w.collections!==undefined&&(!Array.isArray(w.collections)||!w.collections.every(validCollection)))
     || new Set(w.folders.map(f=>f.id)).size!==w.folders.length
     || (w.filters!==undefined&&(!Array.isArray(w.filters)||!w.filters.every(v=>idOK(v.id)&&typeof v.query==='string'&&typeof v.name==='string')))
     || (w.styles!==undefined&&(!Array.isArray(w.styles)||!w.styles.every(s=>idOK(s.id)&&typeof s.name==='string'&&s.style&&typeof s.style==='object')))

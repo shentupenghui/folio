@@ -4,6 +4,7 @@ import {Decoration,DecorationSet} from '@tiptap/pm/view'
 import {closeHistory} from '@tiptap/pm/history'
 import type {Node as PNode} from '@tiptap/pm/model'
 import { $, btn, ask, menu, toast, native, type Item, type Anchor } from './ui'
+import {remindBlock} from './reminders'
 import {textOf,identify,doc,uid,type Note} from './model'
 
 type Host={id:string,child:(title:string,body?:JSONContent)=>Note,card:(pos:number)=>void}
@@ -115,6 +116,7 @@ export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
     const type=row.node.type.name,extra:Item[]=[]
     if(rows.length===1){
       extra.push(['Link','复制块链接',async()=>{await native('copyRef','folio://block/'+host.id+'/'+row.id);toast('已复制，可粘贴到其他文档')}])
+      if('remindAt' in row.node.attrs)extra.push(['Bell',row.node.attrs.remindAt?'编辑段落提醒':'添加段落提醒',()=>remindBlock(ed,row.id)])
       if(['paragraph','heading','codeBlock'].includes(type)){
         extra.push(['Type','转换块类型',()=>menu(at,[
           ['Type','正文',()=>ed.chain().focus().setTextSelection(row.pos+1).setParagraph().run()],

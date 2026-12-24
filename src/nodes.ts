@@ -7,8 +7,11 @@ export const StableIds=Extension.create({
   name:'stableIds',
   addGlobalAttributes(){
     return [
-      {types:['paragraph','heading','blockquote','bulletList','orderedList','taskList','taskItem','listItem','codeBlock','horizontalRule','image','table','tableRow','tableCell','tableHeader','pageCard','fold','callout','attachment','siteCard'],
+      {types:['paragraph','heading','blockquote','bulletList','orderedList','taskList','taskItem','listItem','codeBlock','horizontalRule','image','table','tableRow','tableCell','tableHeader','pageCard','formula','whiteboard','fold','callout','attachment','siteCard'],
         attributes:{bid:{default:null,rendered:false,keepOnSplit:false}}},
+      {types:['paragraph','heading','codeBlock','blockquote','fold','callout'],attributes:{
+        remindAt:{default:null,keepOnSplit:false,renderHTML:a=>a.remindAt?{'data-reminder':a.remindAt}:{}}
+      }},
       {types:['horizontalRule'],attributes:{motif:{default:'plain',renderHTML:a=>({'data-motif':a.motif}),parseHTML:el=>el.dataset.motif||'plain'}}}
     ]
   },
@@ -52,6 +55,7 @@ export const Fold=Node.create({
     }
     const dom=document.createElement('div'),contentDOM=document.createElement('div')
     dom.className='fold'
+    if(node.attrs.remindAt)dom.dataset.reminder=node.attrs.remindAt
     const top=document.createElement('div')
     top.contentEditable='false'
     const toggle=document.createElement('button'),edit=document.createElement('button')

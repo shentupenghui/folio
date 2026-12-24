@@ -46,6 +46,7 @@ export function taskView(d:Desk,mode?:Tab){
   if(mode)tab=mode
   leaveTaskView()
   d.section('任务',`<div class="task-actions">
+    <button class="ib" data-cmd="reminders" title="提醒中心" aria-label="提醒中心">${i('Bell',16)}</button>
     ${action('import','ListChecks','从 Apple 提醒事项导入','',18)}
     ${action('selectMode','CheckSquare','多选任务','aria-pressed="false"',17)}
     ${action('options','Settings2','排序、分组和筛选','',18)}

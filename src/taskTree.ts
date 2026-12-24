@@ -1,12 +1,17 @@
 import type {JSONContent as Block} from '@tiptap/core'
 import {doc,fresh,identify,nameOf,p,textOf,type Note} from './model'
 
-export type Plan={day?:string,due?:string,alert?:string,repeat?:string,spawned?:boolean,anchor?:number}
+export type Plan={day?:string,due?:string,alert?:string,repeat?:string,spawned?:boolean,anchor?:number,interval?:number,unit?:string,weekday?:number}
 export type TaskMeta={tags?:string[],pin?:boolean,apple?:string}
 export type Task={
   n:Note,block:Block,list:Block,container:Block,parent?:Task,children:Task[],key:string
 }
-export const plans:Record<string,string>={none:'不重复',day:'每天',week:'每周',month:'每月',year:'每年',work:'工作日'}
+export const plans:Record<string,string>={none:'不重复',day:'每天',week:'每周',month:'每月',year:'每年',work:'工作日',custom:'自定义'}
+export function repeatText(a:Plan){
+  if(a.repeat!=='custom')return plans[a.repeat||'none']
+  const unit=({day:'天',week:'周',month:'个月',year:'年'} as Record<string,string>)[a.unit||'day']
+  return '每 '+(a.interval||1)+' '+unit+(a.unit==='week'&&a.weekday!=null?' · 周'+'日一二三四五六'[a.weekday]:'')
+}
 export const info=(b:Block):Plan=>b.attrs?.plan||{}
 export const meta=(b:Block):TaskMeta=>b.attrs?.todo||{}
 export const label=(b:Block)=>textOf(b.content?.[0]||b)||'无标题任务'
