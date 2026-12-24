@@ -61,12 +61,24 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
             }
         }
     }
+    func calendarSources(_ args:Fields,_ reply:@escaping Response){
+        if let ids=args["selected"] as? [String], !ids.isEmpty{
+            if args["all"] as? Bool == true { host.localPrefs.removeObject(forKey:"calendarIDs") }
+            else { host.localPrefs.set(ids,forKey:"calendarIDs") }
+        }
+        let chosen=host.localPrefs.stringArray(forKey:"calendarIDs")
+        let values:[(String,String)] = testing ? [("work","工作"),("home","个人")] : calendar.calendars(for:.event).map{($0.calendarIdentifier,$0.source.title+" · "+$0.title)}
+        reply(values.map{id,title -> Fields in ["id":id,"title":title,"selected":chosen?.contains(id) ?? true]},nil)
+    }
     func events(_ args:Fields,_ reply:@escaping Response){
+        let ids=host.localPrefs.stringArray(forKey:"calendarIDs")
         guard let from=args["start"] as? Double,let to=args["end"] as? Double,to>from,to-from<=34*86400000 else{reply(nil,"请选择月份。");return}
         let fetch: (Bool,Error?)->Void={ [self] ok,err in
             DispatchQueue.main.async{ [self] in
                 guard ok else{reply(nil,err?.localizedDescription ?? "请在系统设置中允许折页读取日历。");return}
-                let query=calendar.predicateForEvents(withStart:Date(timeIntervalSince1970:from/1000),end:Date(timeIntervalSince1970:to/1000),calendars:nil)
+                let selected=ids.map{ids in calendar.calendars(for:.event).filter{ids.contains($0.calendarIdentifier)}}
+                if selected?.isEmpty == true {reply([Fields](),nil);return}
+                let query=calendar.predicateForEvents(withStart:Date(timeIntervalSince1970:from/1000),end:Date(timeIntervalSince1970:to/1000),calendars:selected)
                 let rows=calendar.events(matching:query).sorted{$0.startDate<$1.startDate}.map{ ev -> Fields in
                     ["id":ev.calendarItemIdentifier+"-"+String(Int(ev.startDate.timeIntervalSince1970)),"title":ev.title ?? "无标题事件","start":ev.startDate.timeIntervalSince1970*1000,"end":ev.endDate.timeIntervalSince1970*1000,"allDay":ev.isAllDay,"place":ev.location ?? ""]
                 }
@@ -74,8 +86,13 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
             }
         }
         if testing{
-            reply([["title":"项目例会","id":"event-01","start":from+122400000,"end":from+126000000,"place":"会议室","allDay":false] as Fields,
-                   ["title":"跨天日程","id":"event-02","start":from+5*86400000,"end":from+7*86400000,"place":"","allDay":true] as Fields],nil)
+            let offset:Double=to-from<90000000 ? 36000000:122400000
+            let rows=[["title":"项目例会","id":"event-01","start":from+offset,"end":from+offset+3600000,"place":"会议室","allDay":false] as Fields,
+                   ["title":"跨天日程","id":"event-02","start":from+5*86400000,"end":from+7*86400000,"place":"","allDay":true] as Fields]
+            reply(rows.filter{ row in
+                let source=(row["id"] as? String)=="event-01" ? "work":"home"
+                return (ids?.contains(source) ?? true) && (row["start"] as! Double)<to
+            },nil)
             return
         }
         if #available(macOS 14.0,*){calendar.requestFullAccessToEvents(completion:fetch)}
@@ -202,6 +219,7 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
             }
         case "assetsForImport":reply(try copyAssets(args["keys"] as? [String] ?? []),nil)
         case "endImport":sources.removeAll();reply(true,nil)
+        case "calendarSources":calendarSources(args,reply)
         case "events":events(args,reply)
         case "askAlerts":
             if testing{reply(true,nil);return}

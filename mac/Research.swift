@@ -145,7 +145,7 @@ final class Research:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     }
     func checkPDF(_ id:String,_ reply:@escaping Response)throws{
         guard testing else{throw StorageError("仅供测试")}
-        let url=URL(fileURLWithPath:FileManager.default.currentDirectoryPath+"/build/print.pdf")
+        let url=host.store.root.appendingPathComponent("print.pdf")
         let src=try host.store.addFile(Data(contentsOf:url),name:"笔记.pdf")
         let reader=try Reader(self,host.store.resource(src),src,["name":"笔记.pdf","id":id])
         readers.append(reader)

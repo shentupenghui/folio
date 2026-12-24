@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [产品介绍](PRODUCT.md) · [使用指南](GUIDE.md) · [多平台计划](ROADMAP.md)
 
-本页描述 1.12 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
+本页描述 1.13 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
 
 ## 获取和构建
 
@@ -85,6 +85,17 @@ bash build.sh
 - `bundle.mjs` 将 KaTeX 的 WOFF2 字体嵌入本地 CSS，并生成第三方声明。离线网页使用标签及属性允许列表，拒绝脚本，引用的本地图片经 Swift 校验路径并编码。导出不会自动嵌入普通文件或其他笔记的正文。CSV 带 UTF-8 BOM，文本中可能被表格软件解释为公式的前缀会转义。
 - 测试模式下 `exportHTML`、`exportCSV` 的原生处理器写入隔离目录并读回内容供断言。复制代码用测试内存模拟剪贴板。界面验证没有请求真实通知或读取用户的系统提醒事项。
 
+## 1.13 的读写边界
+
+- [transfers.ts](../src/transfers.ts) 按 `文档 ID:块 ID` 记录移动前的位置。`Workspace.blockMoves` 指向新的 `target` 和 `block`。如果原位置已通过撤销或版本恢复重新出现，优先返回原块。移动任务时在插入前检查整棵子树的块 ID，按需重新分配冲突项，并在同一批保存内更新现存的块链接。转子页面使用位置映射，旧引用仍能解析。文档副本、模板实例和新一期重复任务继续生成新 ID。
+- [projectTasks.ts](../src/projectTasks.ts) 对同时选中的父子项去重。`taskPins` 和 `taskViews` 保存项目与分视图设置。`attrs.todo.finishedAt` 是毫秒时间戳，`cancelled` 区分取消和完成。两种结束状态都停止原任务通知。旧任务没有时间时不推算。逐项恢复会清除结束标记。跨文档撤销仅在相关内容未变化时生效。
+- [dates.ts](../src/dates.ts) 将输入识别成 `dateMention`，保存本地日历日期。日历来源偏好存到本机 UserDefaults，模拟来源使用测试域。[links.ts](../src/links.ts) 只处理已知路由，对外部写入先展示文本并确认。双击签名模板属于可选分发途径，脚本本身无需该签名。
+- [replace.ts](../src/replace.ts) 用单独的 Worker 处理正则并设超时。忽略零长度匹配。单次最多 30,000 处，替换后新增内容上限为 500 万字符。提交前对照文档快照，修改时自后向前应用。子页面范围取 `parent` 的下级，不会跟随普通链接进入其他项目。
+- [viewRules.ts](../src/viewRules.ts) 中 `filters` 与 `sorts` 使用字段 ID。保存视图会复制条件数组、列顺序和宽度。旧的单列筛选和排序继续生效。
+- [diagram.ts](../src/diagram.ts) 首次需要图表才读取应用包内 Mermaid。`diagram.attrs.source` 保存源码，渲染限制图表类型，使用严格模式并禁用 HTML 标签。导出等待图像加载，错误时停止。
+- [archive.ts](../src/archive.ts) 计算范围、目录、相对链接和重名后缀。[BatchExport.swift](../mac/BatchExport.swift) 在所选父目录创建独立暂存目录，拒绝上级路径和同名目标。附件由 Storage.resource 解析。全部写完后才将暂存目录改名，取消、报错或正常终止时释放会话。PDF 输出依赖主窗口中的文档快照。
+- [跨端样例](../tests/fixtures/portable-1.13.json) 由 [FolderTests.swift](../tests/FolderTests.swift) 将 `LINK` 换为模拟附件并生成校验数据。通过旧格式导入、SQLite、分文件保存和重新打开，比对规范化的 JSON。该测试验证存储层保留未知块，不能据此推断旧编辑器支持编辑新节点。
+
 ## 运行测试
 
 从仓库根目录执行。先完成构建。图形界面测试需要已登录的 macOS 桌面会话。Swift 存储测试会创建临时资料库。
@@ -92,12 +103,7 @@ bash build.sh
 ```sh
 ./build/折页.app/Contents/MacOS/Folio --self-test
 
-export CLANG_MODULE_CACHE_PATH="$PWD/build/ModuleCache"
-swiftc -swift-version 5 mac/Vault.swift mac/Portable.swift mac/Storage.swift mac/Library.swift mac/FolderBackup.swift tests/Database.swift -o build/db-test
-./build/db-test
-
-swiftc -swift-version 5 mac/Vault.swift mac/Portable.swift mac/Storage.swift mac/Library.swift mac/FolderBackup.swift tests/FolderTests.swift -o build/folder-test
-./build/folder-test
+bash tests/storage.sh
 ```
 
 | 用例 | 检查内容 |
@@ -106,6 +112,12 @@ swiftc -swift-version 5 mac/Vault.swift mac/Portable.swift mac/Storage.swift mac
 | [Database.swift](../tests/Database.swift) | 迁移、事务回滚、并发写入、版本、检索和媒体恢复 |
 | [FolderTests.swift](../tests/FolderTests.swift) | 单篇写入、回收站、资料夹切换、外部冲突、迁移和中断恢复 |
 
+### 自动清理范围
+
+- [build.sh](../build.sh) 默认用 `mktemp` 在 build 下创建一次性模块缓存。脚本退出时只清理本次创建的目录。需要增量编译时可显式设置 `CLANG_MODULE_CACHE_PATH` 复用开发者指定的目录，该目录由开发者管理。
+- `--self-test` 每次分配一个 `FolioUITest-<UUID>` 目录和一个独立的测试偏好域。工作数据库、便携文件夹、模拟导出和 PDF 回读样本都在这个目录中。`atexit` 按创建时记录的根目录清理，切换测试文件夹不会改变删除目标。数据库回归以 `defer` 清理 `FolioDBTest-<UUID>` 和对应偏好域，文件夹测试同样清理其临时根。
+- 默认不会把测试截图、打印样本留在仓库。需要人工检查时给 `--self-test` 再加 `--keep-previews`，此时样本写入 build。测试工具、手动保留的预览、应用包和压缩包不在自动回收范围。异常断电或强制结束可能留有临时目录。清理不扫描用户目录，不涉及正式资料库、搜索索引、历史版本或任何正式备份。
+
 ### 任务和日历性能测试
 
 ```sh
@@ -113,7 +125,7 @@ node tests/benchmark.mjs
 ./build/PlannerBench.app/Contents/MacOS/Folio --self-test --measure-frames
 ```
 
-脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`frames` 为动画回调间隔，窗口被遮挡时会记录 `occluded`。`search` 记录打开快速搜索、输入中文查询、等待索引返回到首批命中完成布局的耗时。详见[1.12 新功能与验证](FEATURES-1.12.md)、[1.11 验证记录](TASKS-1.11.md)和[1.10 性能报告](../Planner-1.10.md)。
+脚本复制测试应用并加载 [planner-performance.js](../tests/planner-performance.js)。测试窗口会短暂前置。输出的 `standard` 和 `large` 分别对应额外 100 和 1,000 条任务，每行给出操作名、中位数、第 95 百分位数和最大耗时，单位为毫秒。`extra` 包含打开日记、确认跨文档移动和撤销。`frames` 为动画回调间隔，窗口被遮挡时会记录 `occluded`。`search` 记录打开快速搜索、输入中文查询、等待索引返回到首批命中完成布局的耗时。详见[1.13 验证与限制](FEATURES-1.13.md)、[1.12 新功能与验证](FEATURES-1.12.md)、[1.11 验证记录](TASKS-1.11.md)和[1.10 性能报告](../Planner-1.10.md)。
 
 ## 打包检查
 

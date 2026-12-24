@@ -30,6 +30,9 @@ export type Workspace = {
   theme:'light'|'dark'|'auto', font:'sans'|'serif', wide:boolean,
   sidebar:boolean, size:number
   reminders?:import('./reminders').Reminder[]
+  blockMoves?:Record<string,{target:string,block:string}>
+  taskViews?:Record<string,Pick<import('./taskTree').Options,'group'|'sort'>>
+  taskPins?:string[]
   dailyTemplate?:string
   taskInboxOrder?:string[]
   collections?:import('./collections').Collection[]
@@ -43,7 +46,9 @@ export function textOf(n:Block):string{
   if(n.text!==undefined)return n.text
   const a=n.attrs
   switch(n.type){
+    case 'dateMention':return '@'+a?.date
     case 'inlineMath':case 'formula':return a?.latex||''
+    case 'diagram':return a?.source||''
     case 'whiteboard':return Array.isArray(a?.scene?.nodes)?a.scene.nodes.map((v:{text:string})=>v?.text).join(' '):''
     case 'attachment':return a?.name||''
     case 'siteCard':return [a?.title,a?.url,a?.description].join(' ')
@@ -56,7 +61,7 @@ export function visit(n:Block,each:(node:Block)=>void) { each(n); n.content?.for
 export function identify(body:Block,renew=false){
   const seen=new Set<string>()
   visit(body,b=>{
-    if(!b.type||['doc','text','hardBreak','noteLink','pdfRef','inlineMath'].includes(b.type))return
+    if(!b.type||['doc','text','hardBreak','dateMention','noteLink','pdfRef','inlineMath'].includes(b.type))return
     b.attrs??={}
     if(renew||typeof b.attrs.bid!=='string'||!b.attrs.bid||seen.has(b.attrs.bid))b.attrs.bid=uid()
     seen.add(b.attrs.bid)
@@ -120,7 +125,10 @@ export function parseSpace(raw:string):Workspace {
   const w:Workspace=JSON.parse(raw)
   const idOK=(id:string)=>typeof id==='string' && /^[a-zA-Z0-9_-]+$/.test(id)
   function validCollection(c:import('./collections').Collection){
-    const validView=(v:Pick<typeof c,'view'|'hidden'|'query'>)=>['table','board','gallery'].includes(v.view)
+    const validView=(v:Pick<typeof c,'view'|'hidden'|'query'|'order'|'filters'|'sorts'|'widths'>)=>['table','board','gallery'].includes(v.view)
+      &&(!v.order||Array.isArray(v.order)&&v.order.every(idOK))
+      &&[v.filters,v.sorts].every(rules=>!rules||Array.isArray(rules)&&rules.every(r=>r&&idOK(r.key)&&typeof r.op==='string'&&typeof r.value==='string'))
+      &&(!v.widths||typeof v.widths==='object'&&Object.values(v.widths).every(Number.isFinite))
       &&(!v.hidden||Array.isArray(v.hidden)&&v.hidden.every(idOK))&&(!v.query||typeof v.query==='string')
     return idOK(c.id)&&typeof c.name==='string'&&validView(c)
       &&Array.isArray(c.entries)&&c.entries.every(e=>idOK(e.doc)&&e.fields&&typeof e.fields==='object')
@@ -135,6 +143,9 @@ export function parseSpace(raw:string):Workspace {
     || !w.notes.every(n=>!n.tags||(Array.isArray(n.tags)&&n.tags.every(t=>typeof t==='string')))
     || (w.dailyTemplate!==undefined&&!idOK(w.dailyTemplate))
     || (w.reminders!==undefined&&(!Array.isArray(w.reminders)||!w.reminders.every(r=>idOK(r.id)&&typeof r.title==='string'&&typeof r.at==='string')))
+    || (w.blockMoves!==undefined&&(!w.blockMoves||typeof w.blockMoves!=='object'||Array.isArray(w.blockMoves)||!Object.values(w.blockMoves).every(v=>v&&idOK(v.target)&&typeof v.block==='string'&&v.block)))
+    || (w.taskViews!==undefined&&(!w.taskViews||typeof w.taskViews!=='object'||!Object.values(w.taskViews).every(v=>v&&['doc','date','tag','none'].includes(v.group)&&['manual','day','due','title','updated','finished'].includes(v.sort))))
+    || (w.taskPins!==undefined&&(!Array.isArray(w.taskPins)||!w.taskPins.every(idOK)))
     || (w.taskInboxOrder!==undefined&&(!Array.isArray(w.taskInboxOrder)||!w.taskInboxOrder.every(k=>typeof k==='string')))
     || (w.tabs!==undefined&&(!Array.isArray(w.tabs)||!w.tabs.every(idOK)))
     || (w.split!==undefined&&!idOK(w.split))

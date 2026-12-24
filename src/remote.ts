@@ -1,5 +1,6 @@
 import { $, $$, i, esc, btn, modal, toast, dismiss, native, fail } from './ui'
 import {dayKey,doc,p,uid,fresh,nameOf,identify,type Note} from './model'
+import {resolveBlock} from './transfers'
 import {createEditor} from './editor'
 import {loadFiles,attach,safeURL,cardData} from './media'
 import {applyDesign,insertTemplate} from './design'
@@ -132,10 +133,11 @@ export async function remote({id,kind}:{id:string,kind:string}){
   document.body.className='remote-pane'
   $('#bar').innerHTML=`${btn('Search','pick','切换文档')}<b id="remote-title" class="cut"></b><span id="remote-save"></span>${btn('Paperclip','attach','插入文件')}${kind==='window'?btn('Pin','pin','窗口置顶'):btn('ExternalLink','float','在独立窗口打开')}${btn('X','close','关闭')}`
   const titleBar=$('#remote-title'),state=$('#remote-save')
+  let moves:import('./model').Workspace['blockMoves']
   let ed:ReturnType<typeof createEditor>|undefined,current:Note|undefined,notes:Note[]=[],timer=0,base='',saving:Promise<boolean>|undefined
   let changed=false,children:Note[]=[],pendingId=''
   const lookup=(key:string)=>notes.find(n=>n.id===key)
-  type Appearance={theme:string,font:string,wide:boolean,size:number}
+  type Appearance={blockMoves?:import('./model').Workspace['blockMoves'],theme:string,font:string,wide:boolean,size:number}
   function appearance(data:Appearance){
     const root=document.documentElement
     root.dataset.theme=data.theme;root.dataset.font=data.font
@@ -199,7 +201,7 @@ export async function remote({id,kind}:{id:string,kind:string}){
     size();window.onresize=size
     field.oninput=()=>{n.title=field.value;titleBar.textContent=nameOf(n);size();changedDoc()}
     field.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'){e.preventDefault();ed?.ed.commands.focus('start')}}
-    ed=createEditor(n,{get:lookup,notes:()=>notes,template:async fn=>insertTemplate(await send('templates'),fn),open:switchPage,choose,change:body=>{n.body=body;changedDoc()},child:(title,body)=>{
+    ed=createEditor(n,{resolve:(id,bid)=>resolveBlock({notes,blockMoves:moves},id,bid),get:lookup,notes:()=>notes,template:async fn=>insertTemplate(await send('templates'),fn),open:switchPage,choose,change:body=>{n.body=body;changedDoc()},child:(title,body)=>{
       const child={...fresh(title,n.folder,identify(body||doc(p()))),parent:n.id}
       children.push(child);notes.unshift(child);changedDoc();return child
     }})
@@ -210,15 +212,17 @@ export async function remote({id,kind}:{id:string,kind:string}){
     const data=await send('snapshot',{id:key,kind})
     if(pendingId!==key)return false
     appearance(data)
-    notes=data.notes
-    const n=lookup(key)
+    moves=data.blockMoves;notes=data.notes
+    const destination=resolveBlock({notes,blockMoves:moves},key,block)
+    block=destination.block
+    const n=lookup(destination.target)
     if(!n){toast('找不到文档',true);return false}
     paint(n);$('#scroll').scrollTop=0
     if(block)ed?.locate(block)
     return true
   }
   function consume(delta:Appearance&{items:Note[],erased:string[]}){
-    appearance(delta)
+    moves=delta.blockMoves;appearance(delta)
     notes=notes.filter(n=>!delta.erased.includes(n.id))
     for(const n of delta.items){
       if(current?.id===n.id&&(changed||saving))continue
@@ -231,6 +235,12 @@ export async function remote({id,kind}:{id:string,kind:string}){
     }
     if(current&&(!lookup(current.id)||delta.erased.includes(current.id))&&!changed&&!saving)native('closePane')
   }
+  document.addEventListener('click',async e=>{
+    const date=(e.target as Element).closest<HTMLElement>('.mention[data-date]')?.dataset.date
+    if(date&&await flush()){
+      await send('openDate',{date});await native('showMain')
+    }
+  })
   const paneCommand=(cmd:string)=>{
     if(cmd==='search'||cmd==='pick')return choose(n=>switchPage(n.id))
     if(cmd==='close')return native('closePane')

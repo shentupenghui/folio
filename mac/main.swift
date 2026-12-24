@@ -4,6 +4,22 @@ import UniformTypeIdentifiers
 
 let testing = CommandLine.arguments.contains("--self-test")
 
+// Always remove only the paths allocated by this run. The test can change its
+// selected folder, so never use a persisted path or the current folder here.
+private struct TestSession {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("FolioUITest-" + UUID().uuidString, isDirectory:true)
+    let suite = "app.folio.test." + UUID().uuidString
+    func cleanUp() {
+        UserDefaults.standard.removePersistentDomain(forName:suite)
+        if FileManager.default.fileExists(atPath:root.path) {
+            do { try FileManager.default.removeItem(at:root) }
+            catch { print("Test cleanup failed:", error.localizedDescription) }
+        }
+    }
+}
+private let testSession = testing ? TestSession() : nil
+if testing { atexit { testSession?.cleanUp() } }
+
 final class DragBar: NSView {
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 { window?.zoom(nil) }
@@ -12,16 +28,20 @@ final class DragBar: NSView {
 }
 
 final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
-    let store = Storage(test:testing)
+    let store = Storage(test:testing, directory:testSession?.root.appendingPathComponent("Local"))
     private var testCopied = ""
-    lazy var portable=Portable(store,defaultFolder:testing ? store.root.deletingLastPathComponent().appendingPathComponent("Portable-"+UUID().uuidString,isDirectory:true):nil)
+    lazy var portable=Portable(store,defaultFolder:testSession?.root.appendingPathComponent("Portable-Test",isDirectory:true))
+    lazy var localPrefs=testSession.map { UserDefaults(suiteName:$0.suite)! } ?? .standard
     lazy var extra=Extras(self)
 
     lazy var research=Research(self)
     var pendingClip:String?
+    var pendingActions=[String]()
+    var batch:ExportSession?
+    var testBatch=Fields()
     var testExports=Set<String>()
     var openingFolder:(URL,String)?
-    lazy var folderBackup = FolderBackup(store:store,preferences:testing ? UserDefaults(suiteName:"app.folio.test."+UUID().uuidString)! : .standard)
+    lazy var folderBackup = FolderBackup(store:store,preferences:testSession.map { UserDefaults(suiteName:$0.suite)! } ?? .standard)
     var window: NSWindow!
     var web: WKWebView!
     var panes=[Pane]()
@@ -100,6 +120,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         if !window.isVisible { showMain() }
         return true
     }
+    func applicationWillTerminate(_ notification:Notification){batch=nil}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
         if !ready || testing || terminating { return .terminateNow }
@@ -126,7 +147,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         decisionHandler(same && action.targetFrame?.isMainFrame == true ? .allow : .cancel)
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
-        if webView===web {ready = false}
+        if webView===web {ready = false;batch=nil}
         webView.reload()
     }
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
@@ -191,6 +212,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         add(file,"网页剪藏…","","clip")
         file.addItem(.separator())
         add(file,"导出离线网页…","","html")
+        add(file,"按日期导出日记…","","exportDays")
         add(file,"导出 Markdown…","s","export",shift:true)
         add(file,"导出 PNG 长图…","","png")
         add(file,"导出分页 PDF…","p","pdf")
@@ -317,6 +339,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                 portable.start()
 
                 extra.start()
+                deliverActions()
                 folderBackup.changed()
                 placeLights()
                 if testing { runTest() }
@@ -467,15 +490,19 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                     case .failure(let error):reply(nil,error.localizedDescription)
                     }
                 }
-            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted","taskDetail","taskTree","taskBatch","taskImport","canvas12","code12","search12","sets12","rem12"].contains(raw):
-                let target=raw=="quick" ? quick?.view:raw=="split" ? split?.view:web
+            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted","taskDetail","taskTree","taskBatch","taskImport","canvas12","code12","search12","sets12","rem12","daily13","diagram13","find13","tasks13","rules13"].contains(raw):
+                let target=raw=="quick"  ? quick?.view:raw=="split" ? split?.view:web
                 guard let target=target else {reply(false,nil);return}
                 target.takeSnapshot(with:nil){ image,_ in
-                    if let tiff=image?.tiffRepresentation,let png=NSBitmapImageRep(data:tiff)?.representation(using:.png,properties:[:]){
+                    if CommandLine.arguments.contains("--keep-previews"),let tiff=image?.tiffRepresentation,let png=NSBitmapImageRep(data:tiff)?.representation(using:.png,properties:[:]){
                         try? png.write(to:URL(fileURLWithPath:FileManager.default.currentDirectoryPath+"/build/"+raw+".png"))
                     }
                     reply(true,nil)
                 }
+            case "batchReport" where testing: reply(testBatch,nil)
+            case "beginBatch","batchFolder","batchMedia","batchPage","endBatch":
+                guard source===web else{throw StorageError("请在主窗口导出")}
+                try exportBatch(action,raw,obj,reply)
             case "renderDocument":try renderDocument(raw,obj,reply)
             case "examine","pdfReader","clipImage":
                 try research.handle(action,raw,obj,reply)
@@ -489,7 +516,18 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         showMain()
         web.callAsyncJavaScript("window.receiveClip(content)",arguments:["content":value],in:nil,in:.page){_ in}
     }
+    func deliverActions(){
+        guard ready,!pendingActions.isEmpty else{return}
+        showMain()
+        let actions=pendingActions
+        pendingActions.removeAll()
+        web.callAsyncJavaScript("window.folioActions(actions)",arguments:["actions":actions],in:nil,in:.page){_ in}
+    }
     func application(_ application:NSApplication,open urls:[URL]){
+        for url in urls where url.scheme=="folio-notes" && ["open","daily","task"].contains(url.host ?? "") && url.absoluteString.utf8.count<=32768 && pendingActions.count<32{
+            pendingActions.append(url.absoluteString)
+        }
+        deliverActions()
         if let url=urls.first(where:{$0.scheme=="folio-notes" && $0.host=="clip"}){
             let text=URLComponents(url:url,resolvingAgainstBaseURL:false)?.fragment ?? ""
             let value=text.utf8.count<=300000 ? text:""
@@ -523,7 +561,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                 }
             }
             web.takeSnapshot(with:nil) { image,error in
-                if let tiff = image?.tiffRepresentation,let png = NSBitmapImageRep(data:tiff)?.representation(using:.png,properties:[:]) {
+                if CommandLine.arguments.contains("--keep-previews"),let tiff = image?.tiffRepresentation,let png = NSBitmapImageRep(data:tiff)?.representation(using:.png,properties:[:]) {
                     try? png.write(to:URL(fileURLWithPath:FileManager.default.currentDirectoryPath+"/build/preview.png"))
                 }
                 self.web.callAsyncJavaScript(script,arguments:[:],in:nil,in:.page) { result in

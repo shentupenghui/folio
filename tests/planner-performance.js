@@ -64,6 +64,21 @@ async function benchmarkPlanner(){
   const standard=await measure()
   await seed(90,10)
   const large=await measure()
+  const extra=[]
+  window.doCommand('today')
+  extra.push(await time('journal',()=>window.doCommand('today'),openTasks))
+  const target=window.doCommand('new')
+  const chooseMove=()=>{
+    openTasks();window.doCommand('pending')
+    press('.planrow [data-op=select]');press('[data-bulk=move]')
+    find('#moveTo').value=target.id
+  }
+  extra.push(await time('move',()=>press('.arrange .primary'),j=>{
+    if(j!==-2)press('#undoChange')
+    chooseMove()
+  }))
+  press('#undoChange')
+  extra.push(await time('undoMove',()=>press('#undoChange'),()=>{chooseMove();press('.arrange .primary')}))
   const frames={}
   // Count display callbacks in a visible WKWebView. Never substitute timers for frames.
   const runFrames=async (name,action)=>{
@@ -116,5 +131,5 @@ async function benchmarkPlanner(){
   const search={median:searches[9],p95:searches[18],max:searches[19]}
   window.doCommand('today')
   if(!await window.flushNotes())throw new Error('Planner test failed to save')
-  return {standard,large,frames,search}
+  return {standard,large,extra,frames,search}
 }

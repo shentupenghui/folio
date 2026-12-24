@@ -4,12 +4,12 @@ import {inboxNote,info,meta,setMeta,taskBlock,type Task} from './taskTree'
 import type {Desk} from './main'
 
 export function batchPlan(items:Task[],save:()=>void){
-  const keys=['day','due'] as const
+  const keys=['day','due','alert'] as const
   const panel=modal(`<h2>安排 ${items.length} 个任务</h2>
-    ${keys.map((key,j)=>`<label class="batch-date" data-key="${key}">${j?'截止日期':'计划日期'}
-      <select aria-label="${j?'截止':'计划'}操作"><option value="keep">保留原值</option><option value="set">改为</option><option value="clear">清除</option></select>
-      <input type="date" aria-label="${j?'新截止日期':'新计划日期'}" value="${dayKey()}" disabled></label>`).join('')}
-    <p class="batch-hint">保留每个任务的提醒和重复规则。</p><div class="batch-error" role="alert"></div>
+    ${keys.map((key,j)=>`<label class="batch-date" data-key="${key}">${['计划日期','截止日期','提醒时间'][j]}
+      <select aria-label="${['计划','截止','提醒'][j]}操作"><option value="keep">保留原值</option><option value="set">改为</option><option value="clear">清除</option></select>
+      <input type="${j===2?'datetime-local':'date'}" aria-label="新${['计划日期','截止日期','提醒时间'][j]}" value="${dayKey()+(j===2?'T09:00':'')}" disabled></label>`).join('')}
+    <p class="batch-hint">保留每个任务的重复规则。已结束的任务不会发送提醒。</p><div class="batch-error" role="alert"></div>
     <footer><button data-cmd="cancel">取消</button><button class="primary" disabled>应用</button></footer>`,'batch-panel')
   const done=$<HTMLButtonElement>('.primary',panel)
   const controls=keys.map(key=>({key,mode:$<HTMLSelectElement>(`[data-key=${key}] select`,panel),value:$<HTMLInputElement>(`[data-key=${key}] input`,panel)}))
@@ -26,13 +26,21 @@ export function batchPlan(items:Task[],save:()=>void){
     })
     const invalid=next.filter(a=>a.day&&a.due&&a.day>a.due).length
     $('.batch-error',panel).textContent=invalid?`${invalid} 个任务的截止日会早于计划日，请调整日期。`:''
-    done.disabled=!!invalid||controls.every(c=>c.mode.value==='keep')||controls.some(c=>!c.value.disabled&&!c.value.value)
+    const past=controls[2].mode.value==='set'&&Date.parse(controls[2].value.value)<=Date.now()
+    if(past)$('.batch-error',panel).textContent='请选择未来的提醒时间'
+    done.disabled=past||!!invalid||controls.every(c=>c.mode.value==='keep')||controls.some(c=>!c.value.disabled&&!c.value.value)
     return next
   }
   panel.onchange=validate
-  done.onclick=()=>{
+  done.onclick=async()=>{
     const next=validate()
     if(done.disabled)return
+    if(controls[2].mode.value==='set'){
+      try{
+        if(!await native('askAlerts'))return toast('请在系统设置中允许通知',true)
+      }catch(e){return fail(e)}
+      if(!panel.isConnected)return
+    }
     items.forEach((t,j)=>t.block.attrs={...t.block.attrs,plan:next[j]})
     dismiss();save()
   }

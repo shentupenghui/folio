@@ -6,8 +6,8 @@
   <key>CFBundleIdentifier</key><string>app.folio.localnotes</string>
   <key>CFBundleExecutable</key><string>Folio</string>
   <key>CFBundleIconFile</key><string>Folio.icns</string>
-  <key>CFBundleShortVersionString</key><string>1.12</string>
-  <key>CFBundleVersion</key><string>13</string>
+  <key>CFBundleShortVersionString</key><string>1.13</string>
+  <key>CFBundleVersion</key><string>14</string>
   <key>NSRemindersUsageDescription</key><string>读取未完成的提醒，供你选择并导入到折页任务收件箱。不会修改系统提醒。</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>读取未完成的提醒，供你选择并导入到折页任务收件箱。不会修改系统提醒。</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>按你的操作读取所选月份的日程，用于关联会议笔记，不会修改日历。</string>

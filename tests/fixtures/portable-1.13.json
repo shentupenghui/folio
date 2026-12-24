@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "跨端往返",
+  "theme": "auto",
+  "font": "sans",
+  "wide": false,
+  "sidebar": true,
+  "size": 16,
+  "last": "a",
+  "folders": [{"id":"f","name":"目录"}],
+  "collections": [{"id":"set","name":"合集","view":"table","columns":[],"entries":[{"doc":"a","fields":{}}],"views":[{"id":"v","name":"按标题","view":"table","sorts":[{"key":"title","op":"asc","value":""}]}]}],
+  "blockMoves": {"a:old-bid":{"target":"b","block":"moved"}},
+  "taskViews": {"laterTasks":{"sort":"day","group":"date"}},
+  "taskPins": ["b"],
+  "notes": [
+    {"id":"a","title":"同名","folder":"f","modified":1,"body":{"type":"doc","content":[
+      {"type":"pageCard","attrs":{"bid":"page","target":"b"}},
+      {"type":"paragraph","attrs":{"bid":"ref"},"content":[{"type":"noteLink","attrs":{"target":"b","block":"moved"}},{"type":"dateMention","attrs":{"date":"2032-03-02"}}]}
+    ]}},
+    {"id":"b","title":"同名","folder":"f","parent":"a","modified":2,"body":{"type":"doc","content":[
+      {"type":"attachment","attrs":{"bid":"file","src":"LINK","name":"file.txt"}},
+      {"type":"taskList","attrs":{"bid":"tasks"},"content":[{"type":"taskItem","attrs":{"bid":"item","checked":false,"plan":{"day":"2032-03-02","alert":"2032-03-02T09:00","repeat":"custom","unit":"week","interval":2,"weekday":2}},"content":[{"type":"paragraph","attrs":{"bid":"moved"},"content":[{"type":"text","text":"每两周回顾一次"}]}]}]},
+      {"type":"diagram","attrs":{"bid":"diagram","source":"flowchart LR\nA --> B"}},
+      {"type":"futureBlock","attrs":{"bid":"opaque","payload":{"ids":[1,2],"enabled":false}}}
+    ]}},
+    {"id":"old","title":"最近删除","folder":"","modified":3,"deleted":1234567890000,"body":{"type":"doc","content":[]}}
+  ]
+}

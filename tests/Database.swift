@@ -3,7 +3,14 @@ import SQLite3
 
 @main struct Test {
     static func main() throws {
-        let dir=FileManager.default.temporaryDirectory.appendingPathComponent("FolioDBTest-"+UUID().uuidString)
+        let session=FileManager.default.temporaryDirectory.appendingPathComponent("FolioDBTest-"+UUID().uuidString)
+        let suite="app.folio.test."+UUID().uuidString
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName:suite)
+            do { try FileManager.default.removeItem(at:session) }
+            catch { print("Test cleanup failed:",error.localizedDescription) }
+        }
+        let dir=session.appendingPathComponent("Local")
         let store=Storage(test:true,directory:dir)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         let original=#"{"version":1,"folders":[],"name":"旧空间","notes":[{"id":"n","title":"中文标题","body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"旧笔记"}]}]},"modified":1,"folder":""}]}"#
@@ -41,8 +48,8 @@ import SQLite3
         let after=try store.load()
         precondition(after.raw==stable.raw)
         print("PASS JSON migration, SQLite restart, untouched block, FTS5, concurrent writer, history, rollback, retention, replace")
-        let destination=FileManager.default.temporaryDirectory.appendingPathComponent("BackupTest-"+UUID().uuidString)
-        let prefs=UserDefaults(suiteName:"app.folio.test."+UUID().uuidString)!
+        let destination=session.appendingPathComponent("Backup")
+        let prefs=UserDefaults(suiteName:suite)!
         let backup=FolderBackup(store:store,preferences:prefs)
         try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
         try backup.use(destination)
@@ -105,7 +112,7 @@ import SQLite3
         regular["attachments"]=[String:String]()
         do{_ = try Archive.check(canonical(regular));fatalError("broken archive accepted")}catch{}
         print("PASS encrypted backup, wrong password, integrity verification, attachment restore")
-        let vaultDir=dir.deletingLastPathComponent().appendingPathComponent("FolderTest-"+UUID().uuidString)
+        let vaultDir=session.appendingPathComponent("Portable")
         let mediaNote=update.replacingOccurrences(of:"最新笔记",with:resource).replacingOccurrences(of:"\"bid\":\"b\"",with:"\"bid\":\"b\",\"src\":\"\(resource)\"")
         try store.save(mediaNote)
         let folder=Portable(store,defaultFolder:vaultDir)

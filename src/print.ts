@@ -1,4 +1,5 @@
 import {$,$$,esc,native,toast} from './ui'
+import {waitForDiagrams} from './diagram'
 import {nameOf,type Note} from './model'
 
 function snapshot(n:Note){
@@ -6,7 +7,7 @@ function snapshot(n:Note){
   const heading=document.createElement('h1')
   heading.id='printTitle';heading.textContent=nameOf(n)
   $('#title',article).replaceWith(heading)
-  $$('#custom,.meta,.backlinks,.ib,#cover button,.ProseMirror-separator,.ProseMirror-trailingBreak+.widget',article).forEach(b=>b.remove())
+  $$('#custom,.meta,.daytasks,.backlinks,.ib,#cover button,.ProseMirror-separator,.ProseMirror-trailingBreak+.widget',article).forEach(b=>b.remove())
   $$('[contenteditable]',article).forEach(v=>v.removeAttribute('contenteditable'))
   $$('.is-empty,.match,.selected-block,.ProseMirror-selectednode',article).forEach(v=>v.classList.remove('is-empty','match','selected-block','ProseMirror-selectednode'))
   $$('.fold-body',article).forEach(el=>el.hidden=false)
@@ -20,8 +21,9 @@ function snapshot(n:Note){
   return article
 }
 
-export async function printDoc(n:Note,format:'png'|'pdf'){
-  if($('#print'))return
+export async function printDoc(n:Note,format:'png'|'pdf',batchPath=''){
+  if($('#print'))throw Error('已有导出任务')
+  await waitForDiagrams()
   const elem=document.createElement('div')
   elem.id='print';elem.setAttribute('aria-hidden','true');elem.inert=true
   const article=snapshot(n)
@@ -55,7 +57,7 @@ export async function printDoc(n:Note,format:'png'|'pdf'){
       cuts.push(end);start=end
     }
     cuts.push(height)
-    if(await native('renderDocument',format,{name:nameOf(n),width,height,cuts}))toast(format==='pdf'?'已导出 '+(cuts.length-1)+' 页 PDF':'已导出 PNG 长图')
+    if(await native('renderDocument',format,{name:nameOf(n),width,height,cuts,batchPath})&&!batchPath)toast(format==='pdf'?'已导出 '+(cuts.length-1)+' 页 PDF':'已导出 PNG 长图')
   }finally{document.body.classList.remove('printing');elem.remove()}
 }
 
@@ -71,6 +73,7 @@ th{background:#f5f7fa}li:has(>label){list-style:none}li>label{float:left;margin-
 .hljs-keyword,.hljs-built_in,.hljs-literal{color:#873ba4}.hljs-string,.hljs-title{color:#087368}
 .hljs-number,.hljs-attr{color:#ab5021}.hljs-comment{color:#6b7787}`
 export async function exportHTML(n:Note){
+  await waitForDiagrams()
   const article=snapshot(n),name=nameOf(n),title=esc(name),cover=n.cover
   const math=$('.katex',article)?await native('mathCSS'):''
   $$('#cover,.page-card small,svg.i,.ProseMirror-trailingBreak',article).forEach(el=>el.remove())
@@ -89,6 +92,7 @@ export async function exportHTML(n:Note){
   for(const img of $$('img',article)){
     const src=img.getAttribute('src')||''
     if(src.startsWith('folio-image://local/'))img.setAttribute('src',await native('htmlImage',src))
+    else if(img.closest('.diagram')&&/^data:image\/svg\+xml;base64,/i.test(src))continue
     else if(!/^data:image\/(png|jpeg|gif|webp);base64,/i.test(src))img.replaceWith(img.getAttribute('alt')||'图片')
   }
   // Keep only document content. Drop private attributes, edit controls and local URLs.

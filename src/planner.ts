@@ -1,6 +1,8 @@
 import {Extension,type JSONContent} from '@tiptap/core'
 import {Plugin} from '@tiptap/pm/state'
-import {$,esc,i} from './ui'
+import {dailyEvents} from './calendar'
+import {taskBlock} from './taskTree'
+import {$,$$,ask,esc,i} from './ui'
 import {dayKey,identify,visit} from './model'
 import type {Desk} from './main'
 import {openTaskPicker} from './taskPicker'
@@ -33,7 +35,7 @@ function successor(b:JSONContent){
   visit(next,child=>{
     if(child.type!=='taskItem')return
     const todo={...meta(child)}
-    delete todo.apple
+    delete todo.apple;delete todo.finishedAt;delete todo.cancelled
     child.attrs={...child.attrs,checked:false,todo}
     if(child===next||!child.attrs.plan)return
     const sub={...info(child)}
@@ -49,11 +51,18 @@ export const schedule=Extension.create({
   addProseMirrorPlugins(){
     return [new Plugin({appendTransaction(steps,old,state){
       if(!steps.some(s=>s.docChanged))return null
-      const unchecked=new Set<string>()
-      old.doc.descendants(node=>{if(node.type.name==='taskItem'&&!node.attrs.checked&&node.attrs.bid)unchecked.add(node.attrs.bid)})
+      const unchecked=new Set<string>(),checked=new Set<string>()
+      old.doc.descendants(node=>{if(node.type.name==='taskItem'&&node.attrs.bid)(node.attrs.checked?checked:unchecked).add(node.attrs.bid)})
       const tr=state.tr
       state.doc.descendants((node,pos)=>{
-        if(node.type.name!=='taskItem'||!node.attrs.checked||!unchecked.has(node.attrs.bid))return
+        if(node.type.name!=='taskItem')return
+        const done=node.attrs.checked
+        if(!(done?unchecked:checked).has(node.attrs.bid))return
+        const todo={...node.attrs.todo}
+        if(done)todo.finishedAt=Date.now()
+        else {delete todo.cancelled;delete todo.finishedAt}
+        tr.setNodeAttribute(tr.mapping.map(pos),'todo',todo)
+        if(!done)return
         const next=successor(node.toJSON())
         if(!next)return
         tr.setNodeAttribute(tr.mapping.map(pos),'plan',{...node.attrs.plan,spawned:true})
@@ -67,6 +76,10 @@ export const schedule=Extension.create({
 function toggle(t:Task){
   const b=t.block
   b.attrs={...b.attrs,checked:!b.attrs?.checked}
+  const todo={...meta(b)}
+  if(b.attrs.checked)todo.finishedAt=Date.now()
+  else {delete todo.cancelled;delete todo.finishedAt}
+  b.attrs.todo=todo
   const next=b.attrs.checked?successor(b):undefined
   if(next){
     b.attrs.plan={...info(b),spawned:true}
@@ -100,7 +113,53 @@ export function onDate(t:Task,date:string){
   return plan.day===date||plan.due===date
 }
 export {toggle}
-export function dayTasks(d:Desk,date:string){
-  const today=d.tasks().filter(t=>!t.block.attrs?.checked&&onDate(t,date))
-  if(today.length)$('#body').insertAdjacentHTML('beforebegin',`<div class="daytasks"><small>当天安排</small>${today.map(t=>`<button data-cmd="locate" data-id="${t.n.id}" data-bid="${esc(t.block.attrs?.bid)}">${i('Circle',14)}${esc([trail(t),label(t.block)].filter(Boolean).join(' › '))}</button>`).join('')}</div>`)
+
+let dayTimer=0
+export function dayTasks(d:Desk,date:string,delay=false){
+  clearTimeout(dayTimer)
+  if(delay){
+    dayTimer=window.setTimeout(()=>{if(d.current()?.date===date)dayTasks(d,date)},180)
+    return
+  }
+  const ed=d.ed
+  if(!ed)return
+  if(!$('.daytasks')){
+    $('#body').insertAdjacentHTML('beforebegin','<section class="daytasks"><div class="day-list"></div><div class="meetings"></div></section>')
+    void dailyEvents(d,date,$('.daytasks .meetings'))
+  }
+  const list=$('.day-list'),open=!!$('details[open]',list)
+  const all=d.tasks().filter(t=>onDate(t,date))
+  const done=all.filter(t=>t.block.attrs?.checked)
+  function row(t:Task,j:number){
+    const a=info(t.block),name=[trail(t),label(t.block)].filter(Boolean).join(' › ')
+    return `<div class="day-entry" data-at="${j}"><input type="checkbox" aria-label="${esc(name)}" ${t.block.attrs?.checked?'checked':''}>
+      <button class="day-title cut" data-cmd="locate" data-id="${esc(t.n.id)}" data-bid="${esc(t.block.attrs?.bid)}">${esc(name)}</button>
+      <button class="day-plan" title="调整日期与提醒">${[meta(t.block).cancelled&&'已取消',a.day===date&&'计划',a.due===date&&'截止'].filter(Boolean).join(' · ')} ${i('CalendarDays',13)}</button></div>`
+  }
+  const rows=all.map(row)
+  list.innerHTML=`<header>当天安排 · ${all.length-done.length}<button id="dayAdd">${i('Plus',15)}添加任务</button></header>${rows.filter((_,j)=>!all[j].block.attrs?.checked).join('')}
+    ${done.length?`<details ${open?'open':''}><summary>已结束 · ${done.length}</summary>${rows.filter((_,j)=>all[j].block.attrs?.checked).join('')}</details>`:''}`
+  $('#dayAdd',list).onclick=()=>ask('添加当天任务','',title=>{
+    if(title.trim()&&!ed.isDestroyed)ed.commands.insertContentAt(ed.state.doc.content.size,identify({type:'taskList',content:[taskBlock(title,{day:date})]}))
+  },'输入任务标题','添加')
+  for(const el of $$('.day-entry',list)){
+    const t=all[Number(el.dataset.at)]
+    function change(key:string,value:Plan|boolean){
+      if(!ed||ed.isDestroyed)return
+      if(t.n===d.current()){
+        const tr=ed.state.tr
+        ed.state.doc.descendants((node,pos)=>{
+          if(node.type.name==='taskItem'&&node.attrs.bid===t.block.attrs?.bid)tr.setNodeAttribute(pos,key,value)
+        })
+        if(tr.steps.length)ed.view.dispatch(tr)
+      }else{
+        if(key==='checked')toggle(t)
+        else t.block.attrs={...t.block.attrs,plan:value}
+        d.persist(t.n);countTasks(d.tasks())
+      }
+      dayTasks(d,date)
+    }
+    $('input',el).onchange=()=>change('checked',!t.block.attrs?.checked)
+    $('.day-plan',el).onclick=()=>planEditor(t.block,a=>change('plan',a))
+  }
 }

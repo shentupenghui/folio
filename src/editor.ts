@@ -1,4 +1,5 @@
 import {Editor,Node,type JSONContent} from '@tiptap/core'
+import {DateMention} from './dates'
 import StarterKit from '@tiptap/starter-kit'
 import {TaskList,TaskItem} from '@tiptap/extension-list'
 import {TableKit} from '@tiptap/extension-table'
@@ -15,12 +16,15 @@ import {groupTypes} from './nodes'
 import {CodePanel} from './codePanel'
 import {Calculations} from './calculations'
 import {editMath,inlineMath,formula} from './formula'
+import {Diagram,editDiagram} from './diagram'
 import {Whiteboard,editBoard} from './whiteboard'
 import {mountBlocks} from './blocks'
 import {styleCard,cardView,colors} from './cards'
 import {schedule,planEditor} from './planner'
 
 type Host={
+  converted?:()=>void,
+  resolve?:(target:string,block:string)=>{target:string,block:string}
   template:(fn:(body:JSONContent[])=>void)=>void
   get:(id:string)=>Note|undefined,
   change:(value:JSONContent)=>void,
@@ -60,6 +64,7 @@ const cmds:[string,Icon,string,string][]=[
   ['attach','Paperclip','文件附件','file pdf'],['web','Globe','网页收藏','site bookmark url'],
   ['insertTemplate','BookOpen','模板','template'],
   ['inlineMath','Type','行内公式','inline math latex'],['formula','Hash','独立公式','math latex'],
+  ['diagram','Network','Mermaid 图表','diagram mermaid graph 流程图 时序图 ER'],
   ['whiteboard','Network','白板','whiteboard mind map flowchart 思维导图 流程图'],
   ['blocklink','Link','引用内容块','block link'],
 ]
@@ -82,11 +87,14 @@ export function createEditor(note:Note,host:Host){
     addAttributes(){return {target:{default:''},block:{default:'',parseHTML:el=>el.dataset.block||''}}},
     parseHTML(){return [{tag:'span[data-reference]'}]},
     renderHTML({node}){
-      const n=host.get(node.attrs.target)
-      const block=node.attrs.block
-      return ['span',{'data-reference':'','data-block':block,target:node.attrs.target,class:'internal',contenteditable:'false'},n?(block?quoteOf(n,block).slice(0,42):nameOf(n)):'已移除的文档']
+      const {target,block}=host.resolve?.(node.attrs.target,node.attrs.block)||node.attrs
+      const n=host.get(target)
+      return ['span',{'data-reference':'','data-block':block,target,class:'internal',contenteditable:'false'},n?(block?quoteOf(n,block).slice(0,42):nameOf(n)):'已移除的文档']
     },
-    renderMarkdown(node){return '[['+nameOf(host.get(node.attrs?.target))+(node.attrs?.block?'#^'+node.attrs.block:'')+']]'},
+    renderMarkdown(node){
+      const {target,block}=host.resolve?.(node.attrs?.target,node.attrs?.block)||node.attrs||{}
+      return '[['+nameOf(host.get(target))+(block?'#^'+block:'')+']]'
+    },
     renderText({node}){return nameOf(host.get(node.attrs.target))}
   })
   const highlights=new PluginKey<DecorationSet>('findInPage')
@@ -114,8 +122,8 @@ export function createEditor(note:Note,host:Host){
   const ed:Editor=new Editor({
     element:$('#body'),content:note.body,
     extensions:[
-      StarterKit.configure({link:{openOnClick:false,defaultProtocol:'https'},heading:{levels:[1,2,3]}}),
-      CodePanel,Calculations,inlineMath,formula,Whiteboard,
+    DateMention,StarterKit.configure({link:{openOnClick:false,defaultProtocol:'https'},heading:{levels:[1,2,3]}}),
+      CodePanel,Calculations,inlineMath,formula,Whiteboard,Diagram,
       TaskList,TaskItem.configure({nested:true}),TableKit.configure({table:{resizable:false}}),
       ...groupTypes,schedule,PDFRef,Highlight.configure({multicolor:true}),picture.configure({allowBase64:true}),Attachment.configure({openPDF}),SiteCard,card,internal,Markdown,
       Placeholder.configure({placeholder:({node})=>node.type.name==='paragraph'?'输入文字，或按 / 插入内容块':'',showOnlyCurrent:true,includeChildren:false})
@@ -176,8 +184,8 @@ export function createEditor(note:Note,host:Host){
         const files=e.clipboardData?.files
         if(files?.length){loadFiles([...files]).then(insertMedia).catch(fail);return true}
         const s=e.clipboardData?.getData('text/plain').trim()||''
-        const match=s.match(/^folio:\/\/block\/([\w-]+)\/([\w-]+)$/)
-        if(match&&host.get(match[1])){
+        const match=s.match(/^folio:\/\/block\/([\w-]+)\/([\w-]+)$/)||s.match(/^folio-notes:\/\/open\?id=([\w-]+)(?:&block=([\w-]+))?$/)
+        if(match&&host.get(host.resolve?.(match[1],match[2])?.target||match[1])){
           insertMedia({type:'noteLink',attrs:{target:match[1],block:match[2]}});return true
         }
         if(safeURL(s)&&!/\s/.test(s)&&ed.state.selection.empty&&!ed.state.selection.$from.parent.textContent&&!ed.isActive('codeBlock')){
@@ -249,6 +257,7 @@ export function createEditor(note:Note,host:Host){
       case 'quote':return c.toggleBlockquote().run()
       case 'codeblock':return c.toggleCodeBlock().run()
       case 'inlineMath':case 'formula':return editMath(key==='formula','',latex=>insertMedia({type:key,attrs:{latex}}))
+      case 'diagram':return editDiagram('',source=>{if(!ed.isDestroyed)insertMedia({type:'diagram',attrs:{source}})})
       case 'whiteboard':return editBoard(null,scene=>insertMedia({type:key,attrs:{scene}}))
       case 'table':return c.insertTable({rows:3,cols:3,withHeaderRow:true}).run()
       case 'hr':return c.setHorizontalRule().run()
@@ -314,7 +323,7 @@ export function createEditor(note:Note,host:Host){
     }
     highlight()
   }
-  const unmount=mountBlocks(ed,{id:note.id,child:host.child,card:pos=>styleCard(ed,pos,pickImage)},updateSlash)
+  const unmount=mountBlocks(ed,{id:note.id,child:host.child,converted:host.converted,card:pos=>styleCard(ed,pos,pickImage)},updateSlash)
   const stopPreview=previewLinks(ed.view.dom,host.get)
   ed.view.dom.oncontextmenu=e=>{
     const task=(e.target as Element).closest<HTMLElement>('li[data-checked]')
@@ -347,6 +356,11 @@ export function createEditor(note:Note,host:Host){
       ['Trash2','删除表格',()=>ed.chain().focus().deleteTable().run(),'','red']
     ])
   }
+  function paintHits(ranges:{from:number,to:number}[],idx:number){
+    const deco=ranges.map(({from,to},j)=>Decoration.inline(from,to,{class:j===idx?'match current':'match'}))
+    ed.view.dispatch(ed.state.tr.setMeta(highlights,DecorationSet.create(ed.state.doc,deco)))
+    $('.match.current',ed.view.dom)?.scrollIntoView({block:'center'})
+  }
   function find(s:string,idx:number){
     const hits:number[]=[]
     if(s)ed.state.doc.descendants((n,pos)=>{
@@ -377,7 +391,7 @@ export function createEditor(note:Note,host:Host){
     ed.view.dispatch(ed.state.tr.setMeta(highlights,set))
     window.setTimeout(()=>{if(!ed.isDestroyed&&highlights.getState(ed.state)===set)ed.view.dispatch(ed.state.tr.setMeta(highlights,DecorationSet.empty))},2300)
   }
-  return {ed,format,find,flash,locate:(id:string)=>locate(ed,id),dispose(){
+  return {ed,format,find,paintHits,flash,locate:(id:string)=>locate(ed,id),dispose(){
     hideSlash();stopPreview();unmount();handle.hidden=tools.hidden=true;ed.destroy()
   }}
 }

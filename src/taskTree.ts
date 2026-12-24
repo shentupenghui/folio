@@ -1,8 +1,8 @@
 import type {JSONContent as Block} from '@tiptap/core'
-import {doc,fresh,identify,nameOf,p,textOf,type Note} from './model'
+import {dayKey,doc,fresh,identify,nameOf,p,textOf,type Note} from './model'
 
 export type Plan={day?:string,due?:string,alert?:string,repeat?:string,spawned?:boolean,anchor?:number,interval?:number,unit?:string,weekday?:number}
-export type TaskMeta={tags?:string[],pin?:boolean,apple?:string}
+export type TaskMeta={tags?:string[],pin?:boolean,apple?:string,cancelled?:boolean,finishedAt?:number}
 export type Task={
   n:Note,block:Block,list:Block,container:Block,parent?:Task,children:Task[],key:string
 }
@@ -105,7 +105,7 @@ export function moveTask(t:Task,target:Task,where:Placement){
 export const tabs={pending:'待完成',taskInbox:'收件箱',todayTasks:'今天',laterTasks:'即将到来',lateTasks:'已逾期',completed:'已完成'}
 export type Tab=keyof typeof tabs
 export const grouping={doc:'文档',date:'日期',tag:'标签',none:'不分组'}
-export const sorting={manual:'手动顺序',day:'计划日期',due:'截止日期',title:'标题',updated:'最近修改'}
+export const sorting={manual:'手动顺序',finished:'完成时间',day:'计划日期',due:'截止日期',title:'标题',updated:'最近修改'}
 export type Options={group:keyof typeof grouping,sort:keyof typeof sorting,tag:string,query:string,pinned:boolean,showDone:boolean}
 export const defaults:Options={group:'doc',sort:'manual',tag:'',query:'',pinned:false,showDone:false}
 export function matches(t:Task,tab:Tab,today:string){
@@ -154,10 +154,10 @@ export function visibleRows(tasks:Task[],tab:Tab,opt:Options,collapsed:Set<strin
     if(query&&![label(t.block),t.n.title,...tags,...(t.block.content||[]).slice(1).filter(b=>b.type!=='taskList').map(textOf)].join(' ').toLocaleLowerCase().includes(query))continue
     let key=isTaskInbox(t.n)?'@inbox':t.n.id,title=isTaskInbox(t.n)?'任务收件箱':nameOf(t.n)
     if(opt.group==='none'){key='*';title='全部任务'}
-    if(opt.group==='date'){const day=planned(t);key='date:'+day;title=day===today?'今天':day||'未安排'}
+    if(opt.group==='date'){const at=meta(t.block).finishedAt,day=tab==='completed'?(at?dayKey(new Date(at)):'时间未知'):planned(t);key='date:'+day;title=day===today?'今天':day||'未安排'}
     if(opt.group==='tag'){const tag=opt.tag||tags[0];key='tag:'+(tag||'');title=tag?'#'+tag:'无标签'}
     owners.set(t,key)
-    if(t.parent&&owners.get(t.parent)===key){
+    if(tab!=='completed'&&t.parent&&owners.get(t.parent)===key){
       let list=children.get(t.parent)
       if(!list)children.set(t.parent,list=[])
       list.push(t)
@@ -174,6 +174,7 @@ export function visibleRows(tasks:Task[],tab:Tab,opt:Options,collapsed:Set<strin
   const sort=(a:Task,b:Task)=>{
     const pin=Number(raised.has(b))-Number(raised.has(a))
     if(pin)return pin
+    if(opt.sort==='finished')return (meta(b.block).finishedAt||0)-(meta(a.block).finishedAt||0)
     if(opt.sort==='updated')return b.n.modified-a.n.modified
     if(opt.sort==='title')return label(a.block).localeCompare(label(b.block),'zh-CN')
     const x=rank(a),y=rank(b)
@@ -185,7 +186,7 @@ export function visibleRows(tasks:Task[],tab:Tab,opt:Options,collapsed:Set<strin
     groups.get('@inbox')!.items.sort((a,b)=>(rank.get(a.key)??-1)-(rank.get(b.key)??-1))
   }
   for(const [,g] of ordered)g.items.sort(sort)
-  ordered.sort(([a,g],[b,h])=>opt.group==='date'?(a.slice(5)||'9999').localeCompare(b.slice(5)||'9999'):sort(g.items[0],h.items[0]))
+  ordered.sort(([a,g],[b,h])=>opt.group==='date'?(tab==='completed'?-1:1)*(a.slice(5)||'9999').localeCompare(b.slice(5)||'9999'):sort(g.items[0],h.items[0]))
   const rows:Row[]=[]
   for(const [group,g] of ordered){
     function add(t:Task,depth:number){

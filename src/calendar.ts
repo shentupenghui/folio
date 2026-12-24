@@ -47,7 +47,7 @@ function eventTime(event:Meeting,date:string){
 }
 
 export function showCalendar(d:Desk){
-  d.section('日历','<div class="event-controls glass"></div>',`<div class="calendar-body">
+  d.section('日历',`<button class="ib" data-cmd="exportDays" title="按日期导出日记" aria-label="按日期导出日记">${i('FileDown',17)}</button><div class="event-controls glass"></div>`,`<div class="calendar-body">
     <section class="month-grid sheet" aria-label="月份">
       <div class="month-head"><h2 aria-live="polite"></h2><div class="month-nav glass">${control('ChevronLeft','prevMonth','上个月')}<button id="goToday">今天</button>${control('ChevronRight','nextMonth','下个月')}</div></div>
       <div class="weekdays">${[...'一二三四五六日'].map(x=>'<span>'+x+'</span>').join('')}</div>
@@ -150,8 +150,9 @@ export function showCalendar(d:Desk){
     move(dayKey(dt),true)
   }
   function paintControls(){
-    controls.innerHTML=`<button id="connect" ${waiting?'disabled':''}>${i(connected?'RotateCcw':'CalendarDays',16)}${waiting?'读取中…':connected?'刷新日历':'连接 Apple 日历'}</button>${connected?control('X','hideEvents','停止显示 Apple 日程'):''}`
+    controls.innerHTML=`<button id="connect" ${waiting?'disabled':''}>${i(connected?'RotateCcw':'CalendarDays',16)}${waiting?'读取中…':connected?'刷新日历':'连接 Apple 日历'}</button>${connected?control('Settings2','calendarSources','选择日历来源')+control('X','hideEvents','停止显示 Apple 日程'):''}`
     $('#connect',controls).onclick=readEvents
+    if(connected)$('#calendarSources',controls).onclick=()=>chooseSources(readEvents)
     if(connected)$('#hideEvents',controls).onclick=()=>{
       request++;connected=false;meetings.clear();waiting=false
       paintControls();paintMonth();paintAgenda()
@@ -342,4 +343,27 @@ export function showCalendar(d:Desk){
   indexNotes();indexTasks()
   if(connected)void readEvents()
   else{paintControls();paintMonth();paintAgenda()}
+}
+
+async function chooseSources(refresh:()=>void){
+  const sources:{id:string,title:string,selected:boolean}[]=await native('calendarSources')
+  const panel=modal(`<h2>显示日历</h2><div class="cal-sources">${sources.map(v=>`<label><input type="checkbox" ${v.selected?'checked':''}>${esc(v.title)}</label>`).join('')}</div><p>选择保存在此 Mac 上，同时用于每日笔记。</p>
+    <footer><button data-cmd="cancel">取消</button><button class="primary">应用</button></footer>`,'arrange')
+  $('.primary',panel).onclick=async()=>{
+    const selected=$$('input',panel).flatMap((el,i)=>(el as HTMLInputElement).checked?[sources[i].id]:[])
+    if(!selected.length)return toast('请至少选择一个日历，或关闭日程显示')
+    await native('calendarSources','',{selected,all:selected.length===sources.length})
+    dismiss();refresh()
+  }
+}
+export async function dailyEvents(d:Desk,date:string,el:HTMLElement){
+  if(!connected)return
+  const start=new Date(date+'T00:00:00'),end=new Date(start)
+  end.setDate(end.getDate()+1)
+  try{
+    const events:Meeting[]=await native('events','',{start:+start,end:+end})
+    if(!el.isConnected||!connected)return
+    el.innerHTML=events.map(e=>`<button>${i('CalendarDays',15)}${eventTime(e,date)} <b class="cut">${esc(e.title)}</b><small>${d.live().some(n=>n.meeting===e.id)?'打开笔记':'创建会议笔记'}</small></button>`).join('')
+    $$('button',el).forEach((b,j)=>b.onclick=()=>openMeeting(d,events[j]))
+  }catch{el.textContent='暂时无法读取日程'}
 }

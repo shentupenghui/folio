@@ -7,7 +7,7 @@ import { $, btn, ask, menu, toast, native, type Item, type Anchor } from './ui'
 import {remindBlock} from './reminders'
 import {textOf,identify,doc,uid,type Note} from './model'
 
-type Host={id:string,child:(title:string,body?:JSONContent)=>Note,card:(pos:number)=>void}
+type Host={converted?:()=>void,id:string,child:(title:string,body?:JSONContent)=>Note,card:(pos:number)=>void}
 type Row={pos:number,el:HTMLElement,node:PNode,id:string}
 export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
   const handle=$('#handle'),scroll=$('#scroll'),line=$('#line'),bar=$('#selection')
@@ -93,9 +93,9 @@ export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
       const title=first.node.attrs.label||textOf(body.content![0]).trim().slice(0,48)
       return ask('转为子页面',title||'新页面',value=>{
         if(!value||ed.isDestroyed)return
-        const child=host.child(value,identify(body,true))
+        const child=host.child(value,identify(body))
         combine([ed.schema.nodes.pageCard.create({target:child.id,bid:uid(),tint:'sky'})])
-        toast('已将所选内容移入子页面')
+        if(host.converted)host.converted();else toast('已将所选内容移入子页面')
       },'页面标题','创建子页面')
     }
     if(op==='fold'){
@@ -115,7 +115,7 @@ export function mountBlocks(ed:Editor,host:Host,slash:()=>void){
     const item=(cmd:string)=>()=>action(cmd,rows)
     const type=row.node.type.name,extra:Item[]=[]
     if(rows.length===1){
-      extra.push(['Link','复制块链接',async()=>{await native('copyRef','folio://block/'+host.id+'/'+row.id);toast('已复制，可粘贴到其他文档')}])
+      extra.push(['Link','复制块链接',async()=>{await native('copyRef','folio-notes://open?id='+encodeURIComponent(host.id)+'&block='+encodeURIComponent(row.id));toast('已复制，可粘贴到其他文档')}])
       if('remindAt' in row.node.attrs)extra.push(['Bell',row.node.attrs.remindAt?'编辑段落提醒':'添加段落提醒',()=>remindBlock(ed,row.id)])
       if(['paragraph','heading','codeBlock'].includes(type)){
         extra.push(['Type','转换块类型',()=>menu(at,[

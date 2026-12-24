@@ -41,15 +41,9 @@ import Foundation
             let url=try store.resource(attachment)
             try fm.createDirectory(at:file("Attachments"),withIntermediateDirectories:true)
             try fm.copyItem(at:url,to:file("Attachments/"+url.lastPathComponent))
-            let sample=try object(Data(#"""
-            {"version":1,"name":"空间","last":"a","folders":[{"id":"f","name":"目录"}],
-             "collections":[{"id":"set","name":"合集","columns":[],"entries":[{"doc":"a","fields":{}}]}],
-             "notes":[
-                {"id":"a","title":"同名","folder":"f","modified":1,"body":{"type":"doc","content":[{"type":"pageCard","attrs":{"bid":"page","target":"b"}}]}},
-                {"id":"b","title":"同名","folder":"f","parent":"a","modified":2,"body":{"type":"doc","content":[{"type":"attachment","attrs":{"bid":"file","src":"LINK"}}]}},
-                {"id":"old","title":"最近删除","folder":"","modified":3,"deleted":1234567890000,"body":{"type":"doc","content":[]}}
-             ]}
-            """#.replacingOccurrences(of:"LINK",with:attachment).utf8))
+            let fixture=URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("fixtures/portable-1.13.json")
+            let source=try String(contentsOf:fixture,encoding:.utf8)
+            let sample=try object(Data(source.replacingOccurrences(of:"LINK",with:attachment).utf8))
             original=try Archive.wrap(["format":1,"workspace":sample,"media":[attachment:digest(Data(contentsOf:url))]])
         }
         try original.write(to:legacy)

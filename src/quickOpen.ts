@@ -26,7 +26,7 @@ function excerpt(text:string,terms:string[]){
   }
   return out+(end<text.length?'…':'')
 }
-function dateQuery(q:string){
+export function dateQuery(q:string){
   const offset:Record<string,number>={'今天':0,'明天':1,'昨天':-1,today:0,tomorrow:1,yesterday:-1}
   const d=new Date()
   if(typeof offset[q]==='number'){d.setDate(d.getDate()+offset[q]);return dayKey(d)}
@@ -96,7 +96,7 @@ export function quickOpen(d:Desk,clean:()=>boolean,folder:(id:string)=>void,jump
         const hits:{bid:string,s:string}[]=[]
         const paths=new Map(yes.length?taskIndex([n]).map(t=>[t.block.content?.[0],trail(t)]):[])
         if(yes.length)visit(n.body,b=>{
-          if(!b.attrs?.bid||!['paragraph','heading','codeBlock','siteCard','image','attachment','formula','whiteboard'].includes(b.type||''))return
+          if(!b.attrs?.bid||!['paragraph','heading','codeBlock','siteCard','image','attachment','formula','whiteboard','diagram'].includes(b.type||''))return
           const s=textOf(b)
           const lower=s.toLowerCase()
           if(yes.some(t=>lower.includes(t)))hits.push({bid:b.attrs.bid,s:paths.get(b)?paths.get(b)+' › '+s:s})

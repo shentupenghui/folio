@@ -3,10 +3,11 @@ import {$,$$,esc,btn,i,modal,dismiss,ask,confirmAction,toast,menu,emoji,native,f
 import {uid,nameOf,fresh,visit,type Note} from './model'
 type Column={id:string,name:string,type:string,choices:string[],target?:string,reverse?:Column}
 type Entry={doc:string,fields:Record<string,string>}
-type Settings={view:string,sort?:string,descending?:boolean,filter?:string,query?:string,group?:string,hidden?:string[]}
+import {satisfied,columns,editRules,type Rules} from './viewRules'
+type Settings=Rules&{view:string,sort?:string,descending?:boolean,filter?:string,query?:string,group?:string,hidden?:string[]}
 type Saved=Settings&{id:string,name:string}
 export type Collection=Settings&{id:string,name:string,columns:Column[],entries:Entry[],views?:Saved[]}
-const settings=(c:Settings):Settings=>({view:c.view,sort:c.sort,descending:c.descending,filter:c.filter,query:c.query,group:c.group,hidden:[...c.hidden||[]]})
+const settings=(c:Settings):Settings=>({filters:structuredClone(c.filters||[]),sorts:structuredClone(c.sorts||[]),order:[...c.order||[]],widths:{...c.widths},view:c.view,sort:c.sort,descending:c.descending,filter:c.filter,query:c.query,group:c.group,hidden:[...c.hidden||[]]})
 function items(s?:string):string[]{
   if(s)try{const v=JSON.parse(s);if(Array.isArray(v))return v.filter(k=>typeof k==='string')}catch{}
   return []
@@ -97,6 +98,8 @@ export function collections(d:Desk){
     ...f,name:a.name+' · '+f.name+' ↩',id:'reverse_'+f.id,target:a.id,reverse:f
   })))
   const cols:Column[]=[...c.columns,...reverse],visible=cols.filter(f=>!c.hidden?.includes(f.id))
+  const rank=new Map(c.order?.map((id,j)=>[id,j]))
+  visible.sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity))
   const target=(f:Column)=>all.find(a=>a.id===f.target)
   const chosen=(f:Column,e:Entry)=>f.reverse?(target(f)?.entries||[]).filter(r=>items(r.fields[f.reverse!.id]).includes(e.doc)).map(r=>r.doc):items(e.fields[f.id])
   const show=(f:Column,e:Entry)=>{
@@ -116,7 +119,7 @@ export function collections(d:Desk){
     ${select('sort',c.sort,'默认顺序')}<button id="order" title="切换排序">${i(c.descending?'ArrowDown':'ArrowUp',16)}</button>
     ${c.view==='board'&&group?'分组 '+select('group',group.id,'',groups,false):''}<button id="addfield">${i('Plus',14)}字段</button></div>
     <div class="view-links">${(c.views||[]).map(v=>`<button data-saved="${v.id}" class="${JSON.stringify(settings(v))===JSON.stringify(settings(c))?'current':''}">${esc(v.name)}</button>`).join('')}
-      <button id="save-view">＋ 保存视图</button><button id="field-visibility">显示字段</button>
+      <button id="save-view">＋ 保存视图</button><button id="advancedRules">组合条件 ${(c.filters?.length||0)+(c.sorts?.length||0)||""}</button><button id="field-visibility">显示字段</button>
       <button id="csv">${i('FileDown',14)}CSV</button></div><div id="rows"></div>`
   $('#save-view').onclick=()=>ask('保存当前视图','',name=>{
     if(!name)return
@@ -133,6 +136,7 @@ export function collections(d:Desk){
       ['Trash2','删除视图',()=>confirmAction('删除该视图？','条目和文档会全部保留。','删除',()=>{c.views=c.views!.filter(view=>view!==v);redraw()})]
     ])}
   })
+  $('#advancedRules').onclick=()=>editRules(c,cols,redraw)
   $('#field-visibility').onclick=()=>{
     const box=modal(`<h2>显示字段</h2><div class="choice-list">${cols.map(f=>`<label><input type="checkbox" ${visible.includes(f)?'checked':''}>${esc(f.name)}</label>`).join('')}</div><footer><button data-cmd="cancel">取消</button><button class="primary">完成</button></footer>`)
     $('.primary',box).onclick=()=>{c.hidden=cols.filter((f,j)=>!($$('input',box)[j] as HTMLInputElement).checked).map(f=>f.id);dismiss();redraw()}
@@ -174,11 +178,19 @@ export function collections(d:Desk){
       const f=cols.find(f=>f.id===key)
       return f?show(f,r.e):nameOf(r.n)
     }
-    const filtered=rows.filter(r=>!c.query||(c.filter?val(r,c.filter):[nameOf(r.n),...cols.map(f=>show(f,r.e))].join(' ')).toLowerCase().includes(c.query.toLowerCase()))
-    const sort=c.sort
-    if(sort)filtered.sort((r,t)=>{
-      const a=val(r,sort),b=val(t,sort)
-      return (c.descending?-1:1)*(cols.find(f=>f.id===sort)?.type==='number'?Number(a)-Number(b):a.localeCompare(b,'zh-CN',{numeric:true}))
+    const exists=(key:string)=>key==='title'||cols.some(f=>f.id===key)
+    const filtered=rows.filter(r=>{
+      if(c.query&&!(c.filter?val(r,c.filter):[nameOf(r.n),...cols.map(f=>show(f,r.e))].join(' ')).toLowerCase().includes(c.query.toLowerCase()))return false
+      return (c.filters||[]).every(rule=>!exists(rule.key)||satisfied(rule,val(r,rule.key),cols.find(f=>f.id===rule.key)))
+    })
+    const sorts=[{key:c.sort||'',op:c.descending?'desc':'asc'},...c.sorts||[]].filter(s=>exists(s.key))
+    if(sorts.length)filtered.sort((r,t)=>{
+      for(const {key,op} of sorts){
+        const a=val(r,key),b=val(t,key)
+        const diff=cols.find(f=>f.id===key)?.type==='number'?Number(a)-Number(b):a.localeCompare(b,'zh-CN',{numeric:true})
+        if(diff)return op==='desc'?-diff:diff
+      }
+      return 0
     })
     $('#csv').onclick=()=>native('exportCSV',csv([['文档',...visible.map(f=>f.name)],...filtered.map(({n,e})=>[nameOf(n),...visible.map(f=>show(f,e))])]),{name:c.name})
       .then(ok=>{if(ok)toast('已导出 '+filtered.length+' 条记录');return ok}).catch(fail)
@@ -193,6 +205,7 @@ export function collections(d:Desk){
     else if(c.view==='gallery')into.innerHTML=`<div class="collgallery">${filtered.map(card).join('')}</div>`
     else into.innerHTML=`<table><thead><tr><th>文档</th>${visible.map(f=>`<th><button data-fieldkey="${f.id}">${esc(f.name)} ${i('ChevronDown',13)}</button></th>`).join('')}<th></th></tr></thead><tbody>
       ${filtered.map(({n,e})=>`<tr data-entry="${n.id}"><td>${title(n)}</td>${visible.map(f=>`<td>${cell(f,e,show)}</td>`).join('')}<td><button data-editrow>${i('Ellipsis',16)}</button></td></tr>`).join('')}</tbody></table>`
+    columns(c,visible,into,redraw,()=>d.persist())
     if(!filtered.length)into.insertAdjacentHTML('beforeend','<p class="hint">暂无条目，点右上角「＋ 条目」添加文档。</p>')
     $$('[data-fieldkey]').forEach((b,j)=>b.onclick=()=>visible[j].reverse?toast('反向关联，请到来源合集编辑字段'):field(d,c,visible[j]))
     function bind(target:HTMLElement,e:Entry,now:boolean){
@@ -223,7 +236,7 @@ export function collections(d:Desk){
       })
       $$('[data-col]',target).forEach(node=>{
         const input=node as HTMLInputElement
-        input.onchange=()=>{e.fields[input.dataset.col!]=input.type==='checkbox'?(input.checked?'✓':''):input.value;d.persist();if(now&&(sort||c.query))body()}
+        input.onchange=()=>{e.fields[input.dataset.col!]=input.type==='checkbox'?(input.checked?'✓':''):input.value;d.persist();if(now&&(sorts.length||c.query||c.filters?.length))body()}
       })
     }
     $$('[data-entry]',into).forEach(el=>{

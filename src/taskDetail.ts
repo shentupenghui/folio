@@ -1,4 +1,6 @@
 import {Editor,Node,type JSONContent as Block} from '@tiptap/core'
+import {resolveBlock} from './transfers'
+import {DateMention} from './dates'
 import StarterKit from '@tiptap/starter-kit'
 import Highlight from '@tiptap/extension-highlight'
 import type {Desk} from './main'
@@ -14,7 +16,8 @@ import {openTaskPicker} from './taskPicker'
 export function rich(block:Block,d:Desk):string{
   if(block.type==='inlineMath')return esc(block.attrs?.latex)
   if(block.type==='hardBreak')return ' · '
-  if(block.type==='noteLink')return `<span class="task-ref">${esc(nameOf(d.get(block.attrs?.target)))}</span>`
+  if(block.type==='dateMention')return `<span class="mention" data-date="${esc(block.attrs?.date)}">@${esc(block.attrs?.date)}</span>`
+  if(block.type==='noteLink')return `<span class="task-ref">${esc(nameOf(d.get(resolveBlock(d.db,block.attrs?.target,block.attrs?.block).target)))}</span>`
   if(block.type==='pdfRef')return `<span class="task-ref">${esc(block.attrs?.name)} · ${esc(block.attrs?.page)}</span>`
   if(block.type!=='text')return (block.content||[]).map(b=>rich(b,d)).join('')
   let html=esc(block.text)
@@ -62,7 +65,7 @@ export function titleEditor(el:HTMLElement,block:Block,d:Desk,onKey?:(e:Keyboard
     renderHTML:({node})=>['span',{class:'task-ref'},node.attrs.name+' · '+node.attrs.page]
   })
   const ed=new Editor({element:el,content:doc(block),extensions:[
-    StarterKit.configure({document:false,heading:false,blockquote:false,codeBlock:false,bulletList:false,listItem:false,orderedList:false,listKeymap:false,horizontalRule:false,link:{openOnClick:false}}),
+    DateMention,StarterKit.configure({document:false,heading:false,blockquote:false,codeBlock:false,bulletList:false,listItem:false,orderedList:false,listKeymap:false,horizontalRule:false,link:{openOnClick:false}}),
     Node.create({name:'doc',topNode:true,content:'paragraph'}),Highlight.configure({multicolor:true}),ref,pdf,inlineMath
   ],editorProps:{attributes:{'aria-label':el.getAttribute('aria-label')||'任务标题',class:'task-rich'},
     handleKeyDown:(view,e)=>{

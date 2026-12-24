@@ -1,6 +1,7 @@
 import { $, $$, i, esc, btn, emoji, menu, pop, ask, dismiss, closeDialogs, closePop, confirmAction, native, toast, fail, modal, type Anchor,type Item, type Icon } from './ui'
 import {parseSpace,sample,fresh,nameOf,textOf,visit,dayKey,count,doc,p,packet,identify,type Workspace,type Note,type Folder} from './model'
 import {createEditor,pickImage} from './editor'
+import {recordChild,resolveBlock,revision} from './transfers'
 import {taskIndex} from './taskTree'
 import {versions} from './versions'
 import {design,applyDesign,templates,saveTemplate,newJournal,insertTemplate} from './design'
@@ -16,6 +17,9 @@ import {graph} from './insights'
 import {clip,markPdf,openPdf} from './clips'
 import {printDoc,exportHTML} from './print'
 import {quickOpen} from './quickOpen'
+import {replacePanel,controls} from './replace'
+import {archive} from './archive'
+import {receiveActions,systemLink,shortcutHelp} from './links'
 import {collections} from './collections'
 
 let db:Workspace
@@ -190,6 +194,7 @@ function documentPage(n:Note){
       ct.innerText=String(Number(ct.innerText)+next-openTasks||'')
       openTasks=next
     }
+    if(!conversion&&$('#undoChange'))$('#toast').hidden=true
     persist(n)
     outlineUpdate()
   }
@@ -206,12 +211,19 @@ function documentPage(n:Note){
       e.preventDefault();editor?.ed.commands.focus('start')
     }
   }
+  let conversion:ReturnType<typeof revision>|undefined
   editor=createEditor(n,{
-    get,open:jump,notes:live,template:fn=>insertTemplate(db,fn),choose:fn=>search(fn),child:(title,body)=>{
+    converted:()=>{conversion?.commit('已将所选内容移入子页面');conversion=undefined},
+    get,resolve:(id,bid)=>resolveBlock(db,id,bid),open:jump,notes:live,template:fn=>insertTemplate(db,fn),choose:fn=>search(fn),child:(title,body)=>{
       const child={...fresh(title,n.folder,identify(body||doc(p()))),parent:n.id}
+      if(body){
+        conversion=revision(desk)
+        conversion.track(n);conversion.track(child,true)
+        recordChild(desk,n,child)
+      }
       db.notes.unshift(child);persist(child);sidebar();return child
     },
-    change:value=>{n.body=value;updated()}
+    change:value=>{n.body=value;updated();if(n.date)dayTasks(desk,n.date,true)}
   })
   backlinks(n)
   if(n.date)dayTasks(desk,n.date)
@@ -254,6 +266,7 @@ function render(){
   else library()
 }
 function go(id:string,record=true,openNew=false){
+  if(id!==page&&$('#undoChange'))$('#toast').hidden=true
   if(!get(id)&&mode){mode='';document.documentElement.dataset.mode=''}
   const valid=(db.tabs||[]).filter(k=>!!get(k))
   if(get(id)&&!valid.includes(id)){
@@ -296,6 +309,7 @@ function move(n:Note,id:string){
 function noteMenu(n:Note,anchor:Anchor,right=false){
   const active=n===current()
   const items:Item[]=[
+    ['Link','复制文档链接',async()=>{await native('copyRef',systemLink(n.id));toast('已复制文档链接')}],
     ['Star',n.star?'取消收藏':'收藏',()=>toggleStar(n)],
     ...(!active?[
       ['SquarePen','重命名',()=>ask('重命名文档',n.title,s=>{n.title=s;persist(n);render()})],
@@ -323,6 +337,7 @@ function folderMenu(f:Folder,anchor:Anchor){
       ['Files','移到顶层',()=>relocate(f,'')],null,
       ...db.folders.filter(d=>!folderChain(db,d.id).includes(f)).map(d=>['Folder',folderPath(db,d.id),()=>relocate(f,d.id)] as Item)
     ])],
+    ['FileDown','导出整个文件夹…',()=>archive(desk,f)],
     ['FolderOpen','查看文件夹',()=>{filterFolder=f.id;go('folder')}],
     ['PenLine','重命名',()=>ask('重命名文件夹',f.name,s=>{if(s){f.name=s;persist();render()}})],
     ['Trash2','删除文件夹',()=>confirmAction('删除“'+f.name+'”？','其中的文档会移到我的空间，内容将保留。','删除文件夹',()=>{
@@ -344,13 +359,15 @@ function command(key:string,el?:HTMLElement):unknown{
   const n=current(),id=el?.closest<HTMLElement>('[data-id]')?.dataset.id||''
   const target=db.notes.find(it=>it.id===id)
   const f=folder(el?.closest<HTMLElement>('[data-folder]')?.dataset.folder||'')
+  if($('#exportProgress'))return
   if(key==='cancel')return dismiss()
+  if(key==='undo'&&$('#toast:not([hidden]) #undoChange'))return $('#undoChange').click()
   if(!$('#layer').hidden&&el&&!$('#layer').contains(el))return
   switch(key){
     case 'tools':return menu(el!,[
       ['BookOpen','模板库',()=>command('templates')],['Tags','标签与筛选',()=>command('organize')],
       ['Paperclip','附件与收藏',()=>command('assets')],['Network','关系图谱',()=>command('graph')],
-      ['Bell','提醒中心',()=>command('reminders')],null,['Globe','网页剪藏',()=>command('clip')]
+      ['Bell','提醒中心',()=>command('reminders')],null,['Globe','网页剪藏',()=>command('clip')],['Zap','快捷指令',shortcutHelp]
     ])
     case 'reminders':return reminderCenter(desk)
     case 'bulk':return bulkImport(desk)
@@ -385,6 +402,8 @@ function command(key:string,el?:HTMLElement):unknown{
 
     case 'import':return importFile()
     case 'export':return exportNote()
+    case 'exportDays':return archive(desk)
+    case 'exportFolder':return f&&archive(desk,f)
 
     case 'sidebar':db.sidebar=!db.sidebar;prefs();persist();toolbar();return
     case 'new':return create()
@@ -439,9 +458,15 @@ function command(key:string,el?:HTMLElement):unknown{
     case 'share':return menu(el!,[['Image','导出 PNG 长图',()=>printDoc(n,'png')],['FileText','导出分页 PDF',()=>printDoc(n,'pdf'),'⌘ P'],['Globe','导出离线网页',()=>exportHTML(n).catch(fail)],['FileDown','导出 Markdown',exportNote,'⇧ ⌘ S']],true)
     case 'attach':case 'web':case 'blocklink':
     case 'inlineMath':case 'formula':case 'whiteboard':case 'codeblock':case 'table':case 'insertTemplate':
-    case 'bold':case 'italic':case 'underline':case 'link':case 'undo':case 'redo':return editor?.format(key)
+    case 'diagram':case 'undo':case 'bold':case 'italic':case 'underline':case 'link':case 'redo':return editor?.format(key)
   }
 }
+document.addEventListener('click',e=>{
+  const date=(e.target as Element).closest<HTMLElement>('.mention[data-date]')?.dataset.date
+  if(date&&/^\d{4}-\d\d-\d\d$/.test(date)&&dayKey(new Date(date+'T12:00:00'))===date){
+    e.stopPropagation();e.preventDefault();selectDate(date);go(live().find(n=>n.date===date)?.id||'days')
+  }
+},true)
 document.addEventListener('click',e=>{
   const b=(e.target as Element).closest<HTMLElement>('[data-cmd]')
   const id=b?.closest<HTMLElement>('[data-id]')?.dataset.id
@@ -477,6 +502,12 @@ side.ondrop=e=>{
   const n=get(e.dataTransfer?.getData('application/x-folio-note')||'')
   if(n&&node){e.preventDefault();move(n,node.dataset.folder!)}
 }
+document.addEventListener('keydown',e=>{
+  if(e.isComposing||e.defaultPrevented||!e.metaKey||e.shiftKey||e.key!=='z')return
+  if(!$('#layer').hidden||(e.target as Element).closest?.('input,textarea,select'))return
+  const undo=$('#toast:not([hidden]) #undoChange')
+  if(undo){e.preventDefault();e.stopPropagation();undo.click()}
+},true)
 document.addEventListener('keydown',e=>{
   if(e.isComposing||e.defaultPrevented)return
   if(e.key==='Escape'){
@@ -608,11 +639,19 @@ function search(pick?:(n:Note)=>void,prompt='选择要链接的文档'){
 }
 function find(){
   if(!editor)return search()
-  findBox.hidden=false
-  findBox.innerHTML=`${i('Search',16)}<input aria-label="在文档中查找" placeholder="在文档中查找"><small></small>${btn('ChevronLeft','prevHit','上一个',16)}${btn('ChevronRight','nextHit','下一个',16)}${btn('X','closeFind','关闭',15)}`
+  findBox.hidden=false;findBox.classList.remove("expanded")
+  findBox.innerHTML=`${i('Search',16)}<input aria-label="在文档中查找" placeholder="在文档中查找"><small></small>${btn('ChevronLeft','prevHit','上一个',16)}${btn('ChevronRight','nextHit','下一个',16)}<button id="openReplace">替换</button>${btn('X','closeFind','关闭',15)}${controls}`
   const f=$<HTMLInputElement>('input',findBox)
   let idx=0
+  const panel=replacePanel(desk,findBox,f,editor.paintHits)
+  const options=$('.replace-pane',findBox)
+  $('#openReplace').onclick=()=>{
+    options.hidden=!options.hidden
+    findBox.classList.toggle('expanded',!options.hidden)
+    panel.clear();advance(0)
+  }
   function advance(d:number){
+    if(!options.hidden)return d?panel.show(d):panel.run()
     const result=editor!.find(f.value,d?idx+d:0)
     idx=Math.max(0,result.index-1)
     $('small',findBox).textContent=result.index+' / '+result.total
@@ -754,8 +793,9 @@ function broken(n:Note){
   let bad=false
   visit(n.body,b=>{
     if(!['noteLink','pageCard'].includes(b.type||''))return
-    const other=get(b.attrs?.target)
-    if(!other||(b.attrs?.block&&!getBlock(other,b.attrs.block)))bad=true
+    const {target,block}=resolveBlock(db,b.attrs?.target,b.attrs?.block)
+    const other=get(target)
+    if(!other||(block&&!getBlock(other,block)))bad=true
   })
   return bad
 }
@@ -798,13 +838,19 @@ function backlinks(n:Note){
     if(other===n)continue
     for(const block of other.body.content||[]){
       let found=false
-      visit(block,b=>{if((b.type==='pageCard'||b.type==='noteLink')&&b.attrs?.target===n.id)found=true})
+      visit(block,b=>{if((b.type==='pageCard'||b.type==='noteLink')&&resolveBlock(db,b.attrs?.target,b.attrs?.block).target===n.id)found=true})
       if(found)rows.push(`<button data-id="${other.id}" data-bid="${esc(block.attrs?.bid)}" data-cmd="locate">${emoji(other.icon)}<b class="cut">${esc(nameOf(other))}</b><small class="cut">${esc(textOf(block).trim().slice(0,75))}</small>${i('ArrowUpRight',14)}</button>`)
     }
   }
   if(rows.length)$('.paper')?.insertAdjacentHTML('beforeend',`<div class="backlinks"><h3>${i('Link2',16)}链接到这里的文档</h3>${rows.join('')}</div>`)
 }
 function jump(id:string,bid?:string){
+  if(bid){
+    const loc=resolveBlock(db,id,bid)
+    id=loc.target;bid=loc.block
+    const n=get(id)
+    if(!n||!getBlock(n,bid))return toast('引用的内容已移除，请检查废纸篓或文档历史',true)
+  }
   if(id==='@reminders')return reminderCenter(desk)
   if(!get(id))return toast('找不到文档',true)
   if(id!==page)go(id)
@@ -837,10 +883,13 @@ function splitEnded(){
 function announce(ids:Set<string>){
   const items=db.notes.filter(n=>ids.has(n.id))
   const erased=[...ids].filter(id=>!items.some(n=>n.id===id))
-  native('announce',JSON.stringify({items,erased,theme:document.documentElement.dataset.theme,font:db.font,wide:db.wide,size:db.size})).catch(fail)
+  native('announce',JSON.stringify({items,erased,blockMoves:db.blockMoves,theme:document.documentElement.dataset.theme,font:db.font,wide:db.wide,size:db.size})).catch(fail)
 }
 async function owner(req:any){
   const json=JSON.stringify,theme=document.documentElement.dataset.theme
+  if(req.op==='openDate'&&typeof req.date==='string'&&/^\d{4}-\d\d-\d\d$/.test(req.date)&&dayKey(new Date(req.date+'T12:00:00'))===req.date){
+    selectDate(req.date);go(live().find(n=>n.date===req.date)?.id||'days');return json({ok:true})
+  }
   if(req.op==='templates')return json({templates:db.templates})
   if(req.op==='list'){
     return json({theme,notes:live().sort(recent).map(({id,title,icon,folder,modified})=>({id,title,icon,folder,modified})),
@@ -850,7 +899,7 @@ async function owner(req:any){
     if(req.kind==='split'&&get(req.id)){
       db.split=req.id;outline.hidden=true;prefs();persist();toolbar()
     }
-    return json({notes:live(),theme,font:db.font,wide:db.wide,size:db.size})
+    return json({notes:live(),blockMoves:db.blockMoves,theme,font:db.font,wide:db.wide,size:db.size})
   }
   if(req.op==='pdf'){await openPdf(desk,req.id,req.src,req.name,req.page);return json({ok:true})}
   let n:Note
@@ -870,6 +919,7 @@ async function owner(req:any){
       db.notes.unshift(n)
       toast('同一文档有并发修改，已保留冲突副本')
     }else{
+      for(const child of req.children||[])recordChild(desk,existing,child)
       n=existing;n.title=req.title;n.body=req.body
     }
     for(const child of req.children||[]){
@@ -896,9 +946,9 @@ async function owner(req:any){
   const ok=await flushNotes()
   return json({ok,id:n.id,title:n.title,error:problem})
 }
-const desk={get db(){return db},get ed(){return editor?.ed},get,live,current,tasks,section,go,daily,jump,flushNotes,persist,create,render,sidebar,folderStatus,replace}
+const desk={get page(){return page},previewPage(id:string){page=id;render()},get db(){return db},get ed(){return editor?.ed},get,live,current,tasks,section,go,daily,jump,flushNotes,persist,create,render,sidebar,folderStatus,replace}
 export type Desk=typeof desk
-Object.assign(window,{owner,splitEnded,jumpTo:jump,receiveClip:(text:string)=>clip(desk,text),openPdf:(...args:[string,string,string,number?])=>openPdf(desk,...args),
+Object.assign(window,{folioActions:receiveActions(desk),owner,splitEnded,jumpTo:jump,receiveClip:(text:string)=>clip(desk,text),openPdf:(...args:[string,string,string,number?])=>openPdf(desk,...args),
   markPDF:(args:any)=>markPdf(desk,args)})
 const night=matchMedia('(prefers-color-scheme: dark)')
 night.addEventListener('change',()=>{if(db){prefs();announce(new Set())}})

@@ -46,7 +46,13 @@ extension FolioApp {
                     }
                     ctx.closePDF();out=buffer as Data
                 }
+                if let path=args["batchPath"] as? String,!path.isEmpty{
+                    guard kind=="pdf",path.hasSuffix(".pdf"),let batch else{throw StorageError("无效的 PDF 导出路径")}
+                    try batch.write(out,path);reply(true,nil);return
+                }
                 if testing{
+                    try out.write(to:store.root.appendingPathComponent("print."+kind),options:.atomic)
+                    guard CommandLine.arguments.contains("--keep-previews") else{reply(true,nil);return}
                     let first=testExports.insert(kind).inserted
                     try out.write(to:URL(fileURLWithPath:FileManager.default.currentDirectoryPath+"/build/"+(first ? "example":"print")+"."+kind))
                     reply(true,nil);return

@@ -4,6 +4,8 @@ import type {Desk} from './main'
 import {toggle,scheduleButton,planEditor} from './planner'
 import {addChild,canMove,completed,counts,defaults,grouping,inboxNote,inboxOrder,isTaskInbox,info,label,meta,moveTask,progress,renameTask,setMeta,sorting,tabs,taskTags,trail,visibleRows,type Options,type Placement,type Row,type Tab,type Task} from './taskTree'
 import {openMedia,preview,rich,taskDetail,titleEditor,validTitle} from './taskDetail'
+import {sendTasks,cancelTasks,groupTask,projectOptions} from './projectTasks'
+import {relocation} from './transfers'
 import {batchPlan,importReminders} from './taskActions'
 
 let tab:Tab='pending'
@@ -27,6 +29,7 @@ function line(row:Row,j:number,today:string,d:Desk,selected:boolean){
     ${expandable?action('branch','ChevronDown','展开或折叠子任务',`aria-expanded="${!collapsed.has(t.key)}"`,14):'<span class="branch-gap"></span>'}
     <input type="checkbox" data-task="${j}" aria-label="${title}" ${done?'checked':''}>
     <div class="task-copy">
+      ${done?`<div class="task-trail">${meta(b).cancelled?'已取消':'已完成'}${meta(b).finishedAt?' · '+new Date(meta(b).finishedAt!).toLocaleString('zh-CN',{hour12:false}):''}</div>`:''}
       ${path?`<div class="task-trail cut">${esc(path)}</div>`:''}
       <div class="task-primary">${pinned?i('Pin',13):''}<button class="task-title" data-op="detail" title="查看详情 · 双击编辑">${rich(b.content![0],d)||title}</button>
       ${count?`<button class="task-progress" data-op="details" title="已完成 ${count} 个直接子任务">${count}</button>`:''}</div>
@@ -44,6 +47,15 @@ function line(row:Row,j:number,today:string,d:Desk,selected:boolean){
 export function taskView(d:Desk,mode?:Tab){
   if(mode&&active&&$('.section.tasks'))return active.filter(mode)
   if(mode)tab=mode
+  function loadView(){
+    const standard=tab==='completed'?{group:'date',sort:'finished'}:tab==='laterTasks'?{group:'date'}:{}
+    Object.assign(opt,defaults,standard,d.db.taskViews?.[tab])
+  }
+  function saveView(){
+    (d.db.taskViews??={})[tab]={group:opt.group,sort:opt.sort}
+    d.persist()
+  }
+  loadView()
   leaveTaskView()
   d.section('任务',`<div class="task-actions">
     <button class="ib" data-cmd="reminders" title="提醒中心" aria-label="提醒中心">${i('Bell',16)}</button>
@@ -56,7 +68,7 @@ export function taskView(d:Desk,mode?:Tab){
       ${keys.map(k=>`<button data-cmd="${k}" aria-pressed="false">${tabs[k]}<small></small></button>`).join('')}
     </div><div class="bulk glass" hidden>
       <strong></strong><button data-bulk="all">全选</button><button data-bulk="complete">完成</button>
-      <button data-bulk="plan">改期</button><button data-bulk="cancel">取消</button></div></div>
+      <button data-bulk="plan">改期与提醒</button><button data-bulk="move">移动</button><button data-bulk="stop">取消任务</button><button data-bulk="cancel">退出多选</button></div></div>
     <div class="active-filters" hidden></div>
     <form class="task-entry sheet" hidden>
       ${i('Circle',18)}<input aria-label="新建任务" autocomplete="off" placeholder="输入任务，回车保存到任务收件箱" maxlength="500" required>
@@ -85,6 +97,17 @@ export function taskView(d:Desk,mode?:Tab){
     if(!root.isConnected||more.hidden){observer.disconnect();return}
     if(entries.some(e=>e.isIntersecting))appendRows()
   },{root:scroll,rootMargin:'400px'})
+  function groupButtons(id:string){
+    const pin=opt.group==='doc'&&id!=='@inbox'
+    return (pin?action('pinDoc','Pin',d.db.taskPins?.includes(id)?'取消固定项目':'固定项目',`aria-pressed="${!!d.db.taskPins?.includes(id)}"`):'')+
+      (tab!=='completed'?action('inGroup','Plus','在分组中新增任务'):'')
+  }
+  function pinDoc(id:string){
+    const ids=new Set(d.db.taskPins)
+    if(ids.has(id))ids.delete(id);else if(d.get(id))ids.add(id)
+    d.db.taskPins=[...ids];d.persist();render()
+  }
+  function refresh(){clearSelection();d.sidebar();render(true)}
   function appendRows(limit=pageSize){
     observer.disconnect()
     const end=Math.min(rows.length,cursor+limit)
@@ -105,7 +128,8 @@ export function taskView(d:Desk,mode?:Tab){
       list.insertAdjacentHTML('beforeend',`<section class="taskgroup sheet" data-group="${esc(id)}">
         <div class="group-head">
           <button class="group-title" ${go||'data-op="fold"'}><span class="source-icon">${i(icon,16)}</span><b class="cut">${esc(r.heading)}</b>${go?i('ChevronRight',13):''}</button>
-          <button class="ib fold" data-op="fold" aria-expanded="${!closed}" aria-label="展开或折叠任务组">${i('ChevronDown',16)}</button>
+          ${groupButtons(id)}
+          <button class="ib fold"  data-op="fold" aria-expanded="${!closed}" aria-label="展开或折叠任务组">${i('ChevronDown',16)}</button>
         </div>
         <div class="group-body" ${closed?'hidden':''}>${html}</div>
       </section>`)
@@ -122,7 +146,7 @@ export function taskView(d:Desk,mode?:Tab){
     const rules=[opt.query,opt.tag&&'#'+opt.tag,opt.pinned&&'仅置顶',opt.group!=='doc'&&grouping[opt.group],opt.sort!=='manual'&&sorting[opt.sort],opt.showDone&&'含已完成'].filter(Boolean)
     el.hidden=!rules.length
     el.innerHTML=`<span class="cut">${esc(rules.join(' · '))}</span><button>重置</button>`
-    $('button',el).onclick=()=>{Object.assign(opt,defaults);reset()}
+    $('button',el).onclick=()=>{Object.assign(opt,defaults);saveView();reset()}
     $('[data-op=options]',root).setAttribute('aria-pressed',String(!!rules.length))
   }
   function clearSelection(){multi=false;anchor=-1;selected.clear()}
@@ -134,7 +158,7 @@ export function taskView(d:Desk,mode?:Tab){
       $('strong',bulk).textContent='已选 '+selected.size
       const restore=selected.size>0&&rows.every(r=>!selected.has(r.t.key)||completed(r.t))
       $('[data-bulk=complete]',bulk).textContent=restore?'恢复':'完成'
-      $$('[data-bulk=plan],[data-bulk=complete]',bulk).forEach(b=>(b as HTMLButtonElement).disabled=!selected.size)
+      $$('[data-bulk=plan],[data-bulk=complete],[data-bulk=move],[data-bulk=stop]',bulk).forEach(b=>(b as HTMLButtonElement).disabled=!selected.size)
     }
     if(!multi&&!$('.selected',list))return
     for(const node of $$('.planrow',list)){
@@ -152,6 +176,11 @@ export function taskView(d:Desk,mode?:Tab){
     today=dayKey()
     badges();filters()
     rows=visibleRows(all,tab,opt,collapsed,today,d.db.taskInboxOrder)
+    const pins=opt.group==='doc'&&tab!=='taskInbox'?(d.db.taskPins||[]).filter(id=>d.get(id)):[]
+    if(pins.length){
+      const rank=new Map(pins.map((id,j)=>[id,j]))
+      rows.sort((a,b)=>(rank.get(a.group)??Infinity)-(rank.get(b.group)??Infinity))
+    }
     if(selected.size){
       const visible=new Set(rows.filter(r=>!folded.has(r.group)).map(r=>r.t.key))
       for(const key of selected)if(!visible.has(key))selected.delete(key)
@@ -159,15 +188,18 @@ export function taskView(d:Desk,mode?:Tab){
     const limit=keep?Math.max(cursor,pageSize):pageSize
     cursor=0
     list.replaceChildren()
+    if(!opt.query&&!opt.pinned&&!opt.tag&&tab==='pending')for(const id of pins)if(!rows.some(r=>r.group===id)){
+      list.insertAdjacentHTML('beforeend',`<section class="taskgroup sheet" data-group="${esc(id)}"><div class="group-head"><button class="group-title cut" data-cmd="go" data-id="${esc(id)}">${esc(nameOf(d.get(id)))}</button>${groupButtons(id)}</div></section>`)
+    }
     appendRows(limit)
-    if(!rows.length)empty()
+    if(!rows.length&&!list.childElementCount)empty()
     paintSelection()
   }
   function reset(){
     clearSelection();scroll.scrollTop=0
     render(false,false)
   }
-  function filter(key:Tab){if(tab!==key){tab=key;reset()}}
+  function filter(key:Tab){if(tab!==key){tab=key;loadView();reset()}}
   function save(items:Task[],again=true){
     for(const n of new Set(items.map(t=>t.n)))d.persist(n)
     if(again)render(true)
@@ -178,7 +210,7 @@ export function taskView(d:Desk,mode?:Tab){
     for(const n of notes)d.persist(n)
     d.sidebar()
     tab=tab==='taskInbox'||imported?'taskInbox':'pending'
-    Object.assign(opt,defaults)
+    loadView()
     folded.delete('@inbox')
     clearSelection()
     render(true,false)
@@ -189,6 +221,7 @@ export function taskView(d:Desk,mode?:Tab){
     const choices=(items:Record<string,string>,chosen:string)=>Object.entries(items).map(([k,v])=>`<option value="${esc(k)}" ${chosen===k?'selected':''}>${esc(v)}</option>`).join('')
     const el=pop(anchor,`<form class="task-options">
       <label>${i('Search',15)}<input type="search" name="query" autocomplete="off" placeholder="查找任务或备注" value="${esc(opt.query)}"></label>
+      <label>固定项目<select name="project"><option value="">选择文档…</option>${projectOptions(d)}</select></label>
       <label>分组<select name="group">${choices(grouping,opt.group)}</select></label>
       <label>排序<select name="sort">${choices(sorting,opt.sort)}</select></label>
       <label>标签<select name="tag">${choices(Object.fromEntries([['','全部标签'],...tags.map(s=>[s,'#'+s])]),opt.tag)}</select></label>
@@ -201,12 +234,18 @@ export function taskView(d:Desk,mode?:Tab){
       opt.query=String(data.get('query')||'').trim()
       opt.tag=String(data.get('tag')||'')
       opt.sort=data.get('sort') as Options['sort'];opt.group=data.get('group') as Options['group']
-      opt.pinned=data.has('pinned');opt.showDone=data.has('showDone')
+      opt.pinned=data.has('pinned');opt.showDone=data.has('showDone');saveView()
       reset()
     }
-    form.onchange=apply
+    form.onchange=e=>{
+      const field=e.target as HTMLSelectElement
+      if(field.name==='project'&&field.value){
+        opt.group='doc';saveView();pinDoc(field.value);closePop();return
+      }
+      apply()
+    }
     $('input',form).oninput=apply
-    $('button',form).onclick=()=>{Object.assign(opt,defaults);closePop();reset()}
+    $('button',form).onclick=()=>{Object.assign(opt,defaults);saveView();closePop();reset()}
     form.onsubmit=e=>{e.preventDefault();apply();closePop()}
     $('input',form).focus()
   }
@@ -231,6 +270,8 @@ export function taskView(d:Desk,mode?:Tab){
       const items=rows.map(r=>r.t).filter(t=>selected.has(t.key))
       if(!items.length)return
       const commit=()=>{clearSelection();save(items)}
+      if(op==='move')return sendTasks(d,items,refresh)
+      if(op==='stop')return cancelTasks(d,items,refresh)
       if(op==='plan')return batchPlan(items,commit)
       const restore=items.every(completed)
       for(const t of items)if(completed(t)===restore)toggle(t)
@@ -328,6 +369,8 @@ export function taskView(d:Desk,mode?:Tab){
       prev?['IndentIncrease','缩进为上一项的子任务',()=>move(t,prev,'inside')]:null,
       t.parent?['IndentDecrease','提升一级',()=>move(t,t.parent!,'after')]:null,
       ['ArrowUpRight','定位到原文',()=>d.jump(t.n.id,t.block.attrs?.bid)],
+      ['ArrowUpRight','移动到…',()=>sendTasks(d,[t],refresh)],
+      completed(t)?null:['X','取消任务',()=>cancelTasks(d,[t],refresh)],
       ['CheckSquare','多选',()=>choose(Number(node.dataset.row))]
     ],true)
   }
@@ -338,6 +381,9 @@ export function taskView(d:Desk,mode?:Tab){
   const item=(node:HTMLElement)=>rows[Number(node.dataset.row)].t
   list.onclick=e=>{
     const target=e.target as Element,button=target.closest('button'),op=button?.dataset.op
+    const group=button?.closest<HTMLElement>('.taskgroup')?.dataset.group
+    if(group&&op==='pinDoc')return pinDoc(group)
+    if(group&&op==='inGroup')return groupTask(d,group,tab,()=>{folded.delete(group);refresh()})
     if(op==='fold'){
       const group=button!.closest<HTMLElement>('.taskgroup')!,id=group.dataset.group!
       const body=$('.group-body',group)
@@ -411,18 +457,20 @@ export function taskView(d:Desk,mode?:Tab){
       order.splice(order.indexOf(target.key)+Number(where==='after'),0,t.key)
       d.db.taskInboxOrder=order
       d.persist()
-      opt.sort='manual';opt.group='doc'
+      opt.sort='manual';opt.group='doc';saveView()
       folded.delete('@inbox')
       render()
       return
     }
     const run=()=>{
+      const change=relocation(d,target.n)
+      change.prepare(t.n,t.block)
       if(!moveTask(t,target,where))return
       collapsed.delete(target.key)
       opt.sort='manual'
-      opt.group='doc'
+      opt.group='doc';saveView()
       folded.delete(isTaskInbox(target.n)?'@inbox':target.n.id)
-      save([t,target])
+      refresh();change.finish()
     }
     if(t.n===target.n)return run()
     confirmAction('移动到另一篇文档？',`「${label(t.block)}」及全部子任务会从「${nameOf(t.n)}」移到「${nameOf(target.n)}」。`,'移动',run)

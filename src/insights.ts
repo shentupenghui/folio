@@ -1,3 +1,4 @@
+import {resolveBlock} from './transfers'
 import type {Desk} from './main'
 import { $, $$, i, btn, esc, modal, dismiss } from './ui'
 import { nameOf,visit } from './model'
@@ -11,7 +12,7 @@ export function graph(d:Desk){
   const valid=new Set(notes.map(n=>n.id))
   for(const n of notes){
     const set=new Set<string>()
-    visit(n.body,b=>{const to=b.attrs?.target;if(valid.has(to)&&to!==n.id)set.add(to)})
+    visit(n.body,b=>{const to=b.attrs?.target&&resolveBlock(d.db,b.attrs.target,b.attrs.block).target;if(valid.has(to)&&to!==n.id)set.add(to)})
     if(n.parent&&valid.has(n.parent))set.add(n.parent)
     links.set(n.id,set)
   }

@@ -7,7 +7,7 @@ export const StableIds=Extension.create({
   name:'stableIds',
   addGlobalAttributes(){
     return [
-      {types:['paragraph','heading','blockquote','bulletList','orderedList','taskList','taskItem','listItem','codeBlock','horizontalRule','image','table','tableRow','tableCell','tableHeader','pageCard','formula','whiteboard','fold','callout','attachment','siteCard'],
+      {types:['paragraph','heading','blockquote','bulletList','orderedList','taskList','taskItem','listItem','codeBlock','horizontalRule','image','table','tableRow','tableCell','tableHeader','pageCard','formula','whiteboard','diagram','fold','callout','attachment','siteCard'],
         attributes:{bid:{default:null,rendered:false,keepOnSplit:false}}},
       {types:['paragraph','heading','codeBlock','blockquote','fold','callout'],attributes:{
         remindAt:{default:null,keepOnSplit:false,renderHTML:a=>a.remindAt?{'data-reminder':a.remindAt}:{}}
