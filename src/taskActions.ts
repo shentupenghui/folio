@@ -1,5 +1,6 @@
 import {$,$$,btn,dismiss,esc,fail,i,modal,native,toast} from './ui'
 import {dayKey,identify,p,type Note} from './model'
+import {needsDuePermission,requestDueAlerts} from './dueReminder'
 import {inboxNote,info,meta,setMeta,taskBlock,type Task} from './taskTree'
 import type {Desk} from './main'
 
@@ -21,6 +22,8 @@ export function batchPlan(items:Task[],save:()=>void){
         if(mode.value==='clear')delete a[key]
         if(mode.value==='set')a[key]=value.value
       }
+      if(controls[2].mode.value==='clear')a.quiet=true
+      if(controls[2].mode.value==='set')delete a.quiet
       if((a.day||a.due)!==(info(t.block).day||info(t.block).due))delete a.anchor
       return a
     })
@@ -41,6 +44,7 @@ export function batchPlan(items:Task[],save:()=>void){
       }catch(e){return fail(e)}
       if(!panel.isConnected)return
     }
+    if(next.some((a,j)=>!items[j].block.attrs?.checked&&needsDuePermission(a,info(items[j].block))))requestDueAlerts()
     items.forEach((t,j)=>t.block.attrs={...t.block.attrs,plan:next[j]})
     dismiss();save()
   }
@@ -95,7 +99,7 @@ export async function importReminders(d:Desk,added:(notes:Note[])=>void){
     const seen=existing()
     const notes=rows.filter(r=>selected.has(r.id)&&!seen.has(r.id)).map(r=>{
       const title=r.title.trim()||'未命名提醒'
-      const b=taskBlock(title,r.due?{due:r.due}:undefined)
+      const b=taskBlock(title,r.due?{due:r.due,quiet:true}:undefined)
       setMeta(b,{apple:r.id})
       const note=[r.notes,r.time&&'原到期时间 '+r.time].filter(Boolean).join('\n')
       if(note){

@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [产品介绍](PRODUCT.md) · [使用指南](GUIDE.md) · [多平台计划](ROADMAP.md)
 
-本页描述 1.13 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
+本页描述 1.14 的 macOS 实现。仓库根目录包含 TypeScript 源码、Swift 宿主、构建资源及测试。其他客户端尚未实现。
 
 ## 获取和构建
 
@@ -35,7 +35,8 @@ bash build.sh
 | [src/taskDetail.ts](../src/taskDetail.ts)、[src/taskActions.ts](../src/taskActions.ts) | 富文本标题与备注、附件、详情草稿、批量改期、提醒事项导入 |
 | [src/planner.ts](../src/planner.ts)、[src/taskPicker.ts](../src/taskPicker.ts)、[src/calendar.ts](../src/calendar.ts) | 重复任务、日期与提醒、每日笔记和日程视图 |
 | [src/quickOpen.ts](../src/quickOpen.ts)、[src/design.ts](../src/design.ts) | 查询解析、命中分页与定位、每日模板实例化 |
-| [src/reminders.ts](../src/reminders.ts) | 汇总独立、任务和段落提醒，与原生通知队列对接 |
+| [src/reminders.ts](../src/reminders.ts)、[src/dueReminder.ts](../src/dueReminder.ts)、[mac/Alerts.swift](../mac/Alerts.swift) | 汇总提醒、截止日默认时间、权限和系统通知队列 |
+| [src/calendarRefresh.ts](../src/calendarRefresh.ts)、[mac/Extras.swift](../mac/Extras.swift) | 当前日历范围、定时更新、EventKit 变化监听和通知回跳 |
 | [src/collections.ts](../src/collections.ts) | 保存视图、派生反向字段、合集中多选和 CSV 编码 |
 | [src/codePanel.ts](../src/codePanel.ts)、[src/calculations.ts](../src/calculations.ts) | 代码视图和按单元格依赖计算的展示值 |
 | [src/formula.ts](../src/formula.ts)、[src/whiteboard.ts](../src/whiteboard.ts)、[src/print.ts](../src/print.ts) | KaTeX、白板 SVG、静态网页、PDF 与长图的内容快照 |
@@ -84,6 +85,26 @@ bash build.sh
 - `inlineMath` 与 `formula` 保存 `attrs.latex`，分别属于行内和块级节点。`whiteboard.attrs.scene` 的 `nodes` 保存 ID、画布坐标、形状、颜色编号和文字，`links` 保存起止 ID。预览与输出使用同一份 SVG。桌面客户端尚未升级时请避免用旧版编辑这些文档。
 - `bundle.mjs` 将 KaTeX 的 WOFF2 字体嵌入本地 CSS，并生成第三方声明。离线网页使用标签及属性允许列表，拒绝脚本，引用的本地图片经 Swift 校验路径并编码。导出不会自动嵌入普通文件或其他笔记的正文。CSV 带 UTF-8 BOM，文本中可能被表格软件解释为公式的前缀会转义。
 - 测试模式下 `exportHTML`、`exportCSV` 的原生处理器写入隔离目录并读回内容供断言。复制代码用测试内存模拟剪贴板。界面验证没有请求真实通知或读取用户的系统提醒事项。
+
+## 1.14 实现说明
+
+[新版功能与验证](FEATURES-1.14.md)列出使用方式和边界。主窗口负责处理来自系统的动作，独立窗口只通过消息桥提交内容。通知回调先核对目标块与提醒时刻，再走现有编辑器事务或任务树完成逻辑。不要通过系统回调直接改库。
+
+| 模块 | 行为 |
+| --- | --- |
+| [提醒中心](../src/reminders.ts)与[系统动作](../mac/Extras.swift) | `folio.task` 和 `folio.reminder` 两类操作。收到动作后串行处理。`plan.deferred` 暂存推迟前的时间，`reminderShelf` 保存无日期和已解决记录 |
+| [会议关联](../src/calendar.ts) | 普通日程使用条目标识，周期日程附加原始 occurrenceDate。`meeting` 保存关联，`eventInfo` 保存可刷新的时间地点和来源标题，`parent` 指向日记。旧标识和外部标识仅用于匹配已有笔记 |
+| [版本比较](../src/conflicts.ts)与[文件夹写入](../mac/Portable.swift) | `compareFolder` 比较本机、文件夹、已确认的文件摘要。`mergeFolder` 要求本次预览令牌，重新检查本机和远端，导出两份完整备份，再增量提交 SQLite。写入前再按各文件摘要检查，外部写入未完成时保留本机及备份 |
+| [快速记录](../src/remote.ts) | `taskTarget` 为空时进任务收件箱，`@journal` 使用指定日期，其余值为文档 ID。`due` 独立保存 |
+| [表格](../src/tableTools.ts)与[计算](../src/calculations.ts) | 使用 ProseMirror 的列宽属性。`numberFormat` 为单元格显示格式，保留底层数字或表达式，排序使用原始值 |
+| [合集](../src/collections.ts) | `block` 列保存 JSON 编码的文档与块标识对，沿用 `resolveBlock` 跳转和重新定位。旧版读取含新字段的合集前请升级 |
+
+## 1.13.1 本机日程与通知
+
+- 每次主窗口渲染先注销上个日历视图的计时器。月历和日记共享一个可见范围。EventKit 变更、唤醒、重新激活、恢复可见经 450 ms 合并，另有 1、5、15 或 30 分钟的定时读取。0 表示停用自动触发。首次连接由用户发起，后台读取不会触发授权请求。过期响应按请求序号和 DOM 归属丢弃，日程无变化时保留原界面。
+- 仅主窗口提交提醒。手动 `plan.alert` 优先。`plan.quiet` 只抑制默认截止日提醒，旧版 Apple 导入默认静音。`dueTime` 用本地 HH:mm，空字符串表示停用。`dueLog` 存已登记自动提醒的文档与块标识和时间，不含笔记文本，更新时剔除昨天及更早记录、撤回的未来提醒。补提醒由本机计算，文件格式和旧笔记无需迁移。
+- `AlertQueue` 串行合并请求，按时间登记最近 60 项。用文档和块标识替换同名请求，仅撤销失效的 `task-` 请求。超出上限时在最早一项到期后补位。启动、回到前台、保存、权限变化与退出都会核对队列。注销权限不会清除文档里的安排。
+- `--self-test` 使用独立的 UserDefaults 域、模拟日程和内存通知队列。验证真实的 `UNCalendarNotificationTrigger`、提醒路由、权限恢复、当天补发、手动优先、完成和静音、日历定时器及断开。系统横幅、声音、专注模式和外部日历服务仍需在获授权的 Mac 上人工验证。
 
 ## 1.13 的读写边界
 

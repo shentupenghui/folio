@@ -3,7 +3,7 @@ import Foundation
 // The synced index holds ordering and settings, never the bodies or hashes of notes.
 // The latter would turn every keystroke into a write to a shared file.
 private typealias Fingerprints = [String:String]
-private let externalEdit = StorageError("文件夹有外部更改，本机编辑已保留。可重新选择该文件夹读取更改，或选择空文件夹保留本机版本。")
+private let externalEdit = StorageError("文件夹有外部更改，本机编辑已保留。请在设置中比较版本后再继续写入。")
 private let invalidFolder = StorageError("笔记文件夹不完整或校验失败，请等待同步完成后重试。")
 private let groups = ["documents","trash","collections"]
 
@@ -264,7 +264,7 @@ final class Portable {
     private var stateURL:URL{store.root.appendingPathComponent("FolderState.json")}
     var manifest:URL{dir.appendingPathComponent("workspace.json")}
     var status:Fields {
-        ["folder":dir.path,"displayPath":(dir.path as NSString).abbreviatingWithTildeInPath,"problem":problem,"ready":loaded && problem.isEmpty,
+        ["folder":dir.path,"displayPath":(dir.path as NSString).abbreviatingWithTildeInPath,"problem":problem,"ready":loaded && problem.isEmpty,"recovery":fm.fileExists(atPath:recoveryDir.path),
          "count":catalog.media.count,"documents":catalog.order.count,"trashed":catalog.trash.count]
     }
     init(_ storage:Storage,defaultFolder:URL?=nil){
@@ -478,6 +478,71 @@ final class Portable {
             else if fm.fileExists(atPath:stateURL.path){try fm.removeItem(at:stateURL)}
             throw error
         }
+    }
+    private var preview:(folder:String,local:String,remote:String,token:String)?
+    var recoveryDir:URL{store.root.appendingPathComponent("ConflictBackups",isDirectory:true)}
+
+    // Read both snapshots without adopting either. The last acknowledged hashes
+    // are the common ancestor, including when start() refused a changed folder.
+    func compareFolder()throws->Fields {
+        preview=nil
+        try checkRoot(dir)
+        let state=try object(Data(contentsOf:stateURL))
+        guard state["folder"] as? String==dir.path,
+              let base=state["files"] as? Fingerprints else{throw invalidFolder}
+        let remote=try FolderSnapshot.load(dir)
+        guard remote.legacy==nil else{throw invalidFolder}
+        let local=try snapshot()
+        func signatures(_ space:Fields)throws->Fingerprints{
+            var result=Fingerprints()
+            for note in space["notes"] as? [Fields] ?? [] {
+                result[try identifier(note)]=digest(try Archive.wrap(note))
+            }
+            return result
+        }
+        let a=try signatures(local),b=try signatures(remote.workspace)
+        var changes=[Fields]()
+        for id in Set(a.keys).union(b.keys).sorted() where a[id] != b[id] {
+            let old=base[notePath(id,false)] ?? base[notePath(id,true)]
+            changes.append(["id":id,"local":a[id] != old,"remote":b[id] != old])
+        }
+        let token=UUID().uuidString
+        preview=(dir.path,digest(try canonical(local)),try remote.stamp,token)
+        return ["token":token,"changes":changes,"remote":String(decoding:try canonical(remote.workspace),as:UTF8.self)]
+    }
+
+    func mergeFolder(token:String,patch:String)throws->Fields{
+        let local=try snapshot()
+        guard let request=preview,request.folder==dir.path,request.token==token,
+              try digest(canonical(local))==request.local else{throw StorageError("本机资料已变化，请重新比较。")}
+        preview=nil
+        try validateSelection(dir,request.remote)
+        guard let remote=selection else{throw invalidFolder}
+        defer{selection=nil}
+        // Both recovery files use the existing backup importer and include media.
+        let base=recoveryDir
+        try fm.createDirectory(at:base,withIntermediateDirectories:true)
+        let backup=base.appendingPathComponent("Merge-"+String(Int(Date().timeIntervalSince1970*1000))+"-"+token,isDirectory:true)
+        try fm.createDirectory(at:backup,withIntermediateDirectories:false)
+        for (name,space) in [("本机",local),("文件夹",remote.workspace)] {
+            let json=String(decoding:try canonical(space),as:UTF8.self)
+            try store.export(json,to:backup.appendingPathComponent(name+".json"),backup:true)
+        }
+        try validateSelection(dir,request.remote)
+        try store.save(patch)
+        adopt(dir,request.remote)
+        // Do not let recovery snapshots grow without bound.
+        let owned=((try? fm.contentsOfDirectory(atPath:base.path)) ?? []).filter{
+            $0.range(of:"^Merge-[0-9]+-[A-F0-9-]{36}$",options:.regularExpression) != nil
+        }.sorted()
+        for old in owned.dropLast(5) {
+            let url=base.appendingPathComponent(old)
+            guard (try? fm.destinationOfSymbolicLink(atPath:url.path))==nil,
+                  let contents=try? fm.contentsOfDirectory(atPath:url.path),
+                  Set(contents)==Set(["本机.json","文件夹.json"]) else{continue}
+            try? fm.removeItem(at:url)
+        }
+        return status
     }
     func read(_ folder:URL)throws->(String,String){
         try checkRoot(folder)

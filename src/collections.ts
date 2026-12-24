@@ -1,5 +1,7 @@
 import type {Desk} from './main'
 import {$,$$,esc,btn,i,modal,dismiss,ask,confirmAction,toast,menu,emoji,native,fail} from './ui'
+import {blockPicker,getBlock,quoteOf} from './knowledge'
+import {resolveBlock} from './transfers'
 import {uid,nameOf,fresh,visit,type Note} from './model'
 type Column={id:string,name:string,type:string,choices:string[],target?:string,reverse?:Column}
 type Entry={doc:string,fields:Record<string,string>}
@@ -29,7 +31,7 @@ function unlink(all:Collection[],id:string,doc?:string){
   }
 }
 type Row={e:Entry,n:Note}
-const types:Record<string,string>={text:'文本',select:'单选',multi:'多选',relation:'关联合集',number:'数字',date:'日期',check:'复选框',url:'网址'}
+const types:Record<string,string>={text:'文本',select:'单选',multi:'多选',relation:'关联合集',block:'关联内容块',number:'数字',date:'日期',check:'复选框',url:'网址'}
 const option=(id:string,label:string,value?:string)=>`<option value="${esc(id)}" ${id===value?'selected':''}>${esc(label)}</option>`
 const col=(name:string,type:string,choices:string[]=[]):Column=>({id:uid(),name,type,choices})
 let active=''
@@ -76,6 +78,7 @@ function field(d:Desk,c:Collection,existing?:Column){
 }
 function cell(f:Column,e:Entry,show:(f:Column,e:Entry)=>string){
   const v=e.fields[f.id]||'',attrs=`data-col="${f.id}" aria-label="${esc(f.name)}"`
+  if(f.type==='block')return `<div class="block-cell"><button class="cut" data-link-block="${f.id}">${esc(show(f,e))||'＋ 选择内容块'}</button>${v?`<button data-open-block="${f.id}" title="跳到原文">${i('ArrowUpRight',15)}</button><button data-clear-block="${f.id}" title="移除关联">${i('X',13)}</button>`:''}</div>`
   if(f.type==='multi'||f.type==='relation')return `<button class="pick-values" data-pick="${f.id}">${esc(show(f,e))||'＋ 选择'}</button>`
   if(f.type==='select')return `<select ${attrs}>${option('','未设置',v)}${f.choices.map(a=>option(a,a,v)).join('')}</select>`
   if(f.type==='check')return `<input ${attrs} type="checkbox" ${v==='✓'?'checked':''}>`
@@ -103,6 +106,13 @@ export function collections(d:Desk){
   const target=(f:Column)=>all.find(a=>a.id===f.target)
   const chosen=(f:Column,e:Entry)=>f.reverse?(target(f)?.entries||[]).filter(r=>items(r.fields[f.reverse!.id]).includes(e.doc)).map(r=>r.doc):items(e.fields[f.id])
   const show=(f:Column,e:Entry)=>{
+    if(f.type==='block'){
+      const [doc,bid]=items(e.fields[f.id])
+      if(!doc||!bid)return ''
+      const {target,block}=resolveBlock(d.db,doc,bid)
+      const n=d.get(target)
+      return n&&getBlock(n,block)?nameOf(n)+' · '+quoteOf(n,block).slice(0,100):'原内容已移除'
+    }
     if(f.type==='multi')return chosen(f,e).join('、')
     if(f.type==='relation')return chosen(f,e).map(id=>d.get(id)).filter((n):n is Note=>!!n&&!n.deleted).map(nameOf).join('、')
     return e.fields[f.id]||''
@@ -209,6 +219,22 @@ export function collections(d:Desk){
     if(!filtered.length)into.insertAdjacentHTML('beforeend','<p class="hint">暂无条目，点右上角「＋ 条目」添加文档。</p>')
     $$('[data-fieldkey]').forEach((b,j)=>b.onclick=()=>visible[j].reverse?toast('反向关联，请到来源合集编辑字段'):field(d,c,visible[j]))
     function bind(target:HTMLElement,e:Entry,now:boolean){
+      const assign=(key:string,value:string)=>{
+        e.fields[key]=value;d.persist()
+        if(now)body()
+        else{
+          const box=$('[data-link-block="'+key+'"]',target).parentElement!
+          box.outerHTML=cell(cols.find(f=>f.id===key)!,e,show)
+          bind(target,e,false)
+        }
+      }
+      $$('[data-link-block]',target).forEach(b=>b.onclick=()=>blockPicker(d.live(),(n,bid)=>assign(b.dataset.linkBlock!,JSON.stringify([n.id,bid])),!now,true))
+      $$('[data-open-block]',target).forEach(b=>b.onclick=()=>{
+        const [id,bid]=items(e.fields[b.dataset.openBlock!])
+        if(!now)dismiss()
+        d.jump(id,bid)
+      })
+      $$('[data-clear-block]',target).forEach(b=>b.onclick=()=>assign(b.dataset.clearBlock!,''))
       $$('[data-pick]',target).forEach(b=>b.onclick=()=>{
         const f=cols.find(f=>f.id===b.dataset.pick)!
         const records=all.find(a=>a.id===f.target)?.entries||[]

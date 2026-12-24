@@ -103,6 +103,7 @@ export async function exportHTML(n:Note){
     const generated=el.closest('.katex,.board-preview')
     for(const {name,value} of Array.from(el.attributes)){
       if(name==='class'||name==='colspan'||name==='rowspan'||name==='start')continue
+      if(tag==='col'&&name==='style'&&/^\s*(?:min-)?width:\s*[0-9.]+px;?\s*$/.test(value))continue
       if(tag==='img'&&['src','alt'].includes(name))continue
       if(tag==='a'&&name==='href'&&/^(https?:\/\/|mailto:)/i.test(value))continue
       if(generated&&/^(viewBox|xmlns|x|y|x1|x2|y1|y2|d|fill|stroke|stroke-width|stroke-opacity|width|height|transform|rx|font-size|font-weight|text-anchor|preserveAspectRatio)$/.test(name)&&!value.includes('url('))continue

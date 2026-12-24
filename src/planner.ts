@@ -1,5 +1,6 @@
 import {Extension,type JSONContent} from '@tiptap/core'
 import {Plugin} from '@tiptap/pm/state'
+import {alertAt,dueKey} from './dueReminder'
 import {dailyEvents} from './calendar'
 import {taskBlock} from './taskTree'
 import {$,$$,ask,esc,i} from './ui'
@@ -20,8 +21,16 @@ function advance(s:string,unit:string,anchor?:number,step=1){
   }
   return dayKey(d)+s.slice(10)
 }
+function regularPlan(b:JSONContent){
+  const {deferred,...plan}=info(b)
+  if(deferred&&deferred.at===plan.alert){
+    plan.alert=deferred.alert
+    plan.quiet=deferred.quiet
+  }
+  return plan
+}
 function successor(b:JSONContent){
-  const a=info(b),custom=a.repeat==='custom',unit=custom?a.unit:a.repeat
+  const a=regularPlan(b),custom=a.repeat==='custom',unit=custom?a.unit:a.repeat
   if(!unit||unit==='none'||!plans[unit]||a.spawned)return
   const step=custom?Math.max(1,Math.min(999,Math.trunc(a.interval||1))):1
   const next=identify(structuredClone(b),true)
@@ -38,7 +47,7 @@ function successor(b:JSONContent){
     delete todo.apple;delete todo.finishedAt;delete todo.cancelled
     child.attrs={...child.attrs,checked:false,todo}
     if(child===next||!child.attrs.plan)return
-    const sub={...info(child)}
+    const sub=regularPlan(child)
     delete sub.spawned
     for(const key of ['day','due','alert'] as const)if(sub[key])sub[key]=later(sub[key]!)
     child.attrs.plan=sub
@@ -87,21 +96,21 @@ function toggle(t:Task){
     list.splice(list.indexOf(b)+1,0,next)
   }
 }
-export function planEditor(b:JSONContent,update:(a:Plan)=>void){
-  openTaskPicker(label(b),info(b),plans,update)
+export function planEditor(doc:string,b:JSONContent,update:(a:Plan)=>void){
+  openTaskPicker(label(b),info(b),plans,update,false,dueKey(doc,b.attrs?.bid))
 }
 export function countTasks(all:Task[]){
   const count=all.reduce((v,t)=>v+Number(!t.block.attrs?.checked),0)
   $('.mainnav [data-id=tasks] small').textContent=count?String(count):''
 }
 export function scheduleButton(t:Task,index:number,today:string){
-  const a=info(t.block)
+  const plan=info(t.block),a={...plan,alert:alertAt(plan,dueKey(t.n.id,t.block.attrs?.bid))}
   const short=(key:string)=>key===today?'今天':(key.slice(0,4)!==today.slice(0,4)?key.slice(0,4)+'年':'')+Number(key.slice(5,7))+'月'+Number(key.slice(8,10))+'日'
   const due=a.due&&!t.block.attrs?.checked&&a.due<today
   const parts=[
     a.day&&a.day!==a.due&&[i('CalendarDays',14),short(a.day)],
     a.due&&[i('Flag',13),short(a.due)+' 截止'],
-    a.alert&&[i('Bell',13),(a.alert.slice(0,10)===a.day?'':short(a.alert.slice(0,10))+' ')+a.alert.slice(11,16)],
+    a.alert&&[i('Bell',13),(!plan.alert||a.alert.slice(0,10)===a.day?'':short(a.alert.slice(0,10))+' ')+a.alert.slice(11,16)],
     a.repeat&&a.repeat!=='none'&&[i('Repeat2',14),repeatText(a)]
   ].filter((v):v is string[]=>!!v)
   const full=[a.day&&'计划 '+a.day,a.due&&'截止 '+a.due,a.alert&&'提醒 '+a.alert.replace('T',' '),a.repeat&&a.repeat!=='none'&&repeatText(a)].filter(Boolean).join(' · ')
@@ -160,6 +169,6 @@ export function dayTasks(d:Desk,date:string,delay=false){
       dayTasks(d,date)
     }
     $('input',el).onchange=()=>change('checked',!t.block.attrs?.checked)
-    $('.day-plan',el).onclick=()=>planEditor(t.block,a=>change('plan',a))
+    $('.day-plan',el).onclick=()=>planEditor(t.n.id,t.block,a=>change('plan',a))
   }
 }

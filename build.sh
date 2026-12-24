@@ -17,6 +17,6 @@ fi
 swift mac/Icon.swift
 cp build/Folio.icns "$app/Resources/"
 cp tests/smoke.js build/ThirdPartyNotices.txt "$app/Resources/"
-swiftc -swift-version 5 -O -target "$(uname -m)-apple-macos13.0" mac/main.swift mac/BatchExport.swift mac/Storage.swift mac/Library.swift mac/FolderBackup.swift mac/Workspace.swift mac/Media.swift mac/Vault.swift mac/Extras.swift mac/Render.swift mac/Research.swift mac/Portable.swift -o "$app/MacOS/Folio"
+swiftc -swift-version 5 -O -target "$(uname -m)-apple-macos13.0" mac/main.swift mac/Alerts.swift mac/BatchExport.swift mac/Storage.swift mac/Library.swift mac/FolderBackup.swift mac/Workspace.swift mac/Media.swift mac/Vault.swift mac/Extras.swift mac/Render.swift mac/Research.swift mac/Portable.swift -o "$app/MacOS/Folio"
 codesign --force --sign - --identifier app.folio.localnotes "$bundle"
 codesign --verify --strict "$bundle"

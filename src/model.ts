@@ -16,6 +16,7 @@ export interface Note {
   date?:string
   parent?:string
   meeting?:string
+  eventInfo?:{external?:string,date:string,details:string,title:string}
   annotations?:Record<string,import('./clips').MarkPDF[]>
   style?:Design
   tags?:string[]
@@ -29,6 +30,7 @@ export type Workspace = {
   version:1, notes:Note[], folders:Folder[], last:string, name:string,
   theme:'light'|'dark'|'auto', font:'sans'|'serif', wide:boolean,
   sidebar:boolean, size:number
+  reminderShelf?:import('./reminders').SavedReminder[]
   reminders?:import('./reminders').Reminder[]
   blockMoves?:Record<string,{target:string,block:string}>
   taskViews?:Record<string,Pick<import('./taskTree').Options,'group'|'sort'>>
@@ -133,7 +135,7 @@ export function parseSpace(raw:string):Workspace {
     return idOK(c.id)&&typeof c.name==='string'&&validView(c)
       &&Array.isArray(c.entries)&&c.entries.every(e=>idOK(e.doc)&&e.fields&&typeof e.fields==='object')
       &&Array.isArray(c.columns)&&c.columns.every(f=>idOK(f.id)&&typeof f.name==='string'
-        &&['text','date','number','url','check','select','multi','relation'].includes(f.type)
+        &&['text','date','number','url','check','select','multi','relation','block'].includes(f.type)
         &&Array.isArray(f.choices)&&f.choices.every(s=>typeof s==='string')&&(f.type!=='relation'||idOK(f.target!)))
       &&(!c.views||Array.isArray(c.views)&&c.views.every(v=>idOK(v.id)&&typeof v.name==='string'&&validView(v)))
   }
@@ -142,6 +144,7 @@ export function parseSpace(raw:string):Workspace {
     || !w.folders.every(f=>idOK(f.id)&&typeof f.name==='string'&&(!f.parent||idOK(f.parent)))
     || !w.notes.every(n=>!n.tags||(Array.isArray(n.tags)&&n.tags.every(t=>typeof t==='string')))
     || (w.dailyTemplate!==undefined&&!idOK(w.dailyTemplate))
+    || (w.reminderShelf!==undefined&&(!Array.isArray(w.reminderShelf)||!w.reminderShelf.every(r=>idOK(r.id)&&typeof r.title==='string'&&typeof r.doc==='string'&&typeof r.block==='string'&&typeof r.done==='boolean')))
     || (w.reminders!==undefined&&(!Array.isArray(w.reminders)||!w.reminders.every(r=>idOK(r.id)&&typeof r.title==='string'&&typeof r.at==='string')))
     || (w.blockMoves!==undefined&&(!w.blockMoves||typeof w.blockMoves!=='object'||Array.isArray(w.blockMoves)||!Object.values(w.blockMoves).every(v=>v&&idOK(v.target)&&typeof v.block==='string'&&v.block)))
     || (w.taskViews!==undefined&&(!w.taskViews||typeof w.taskViews!=='object'||!Object.values(w.taskViews).every(v=>v&&['doc','date','tag','none'].includes(v.group)&&['manual','day','due','title','updated','finished'].includes(v.sort))))

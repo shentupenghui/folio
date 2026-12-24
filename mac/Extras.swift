@@ -8,58 +8,71 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
     let calendar=EKEventStore()
     let fm=FileManager.default
     var staged:Data?
-    var alerts=0
+    lazy var notices=AlertQueue(host.localPrefs)
+    private var testGeneration=0
+    private var testReads=0
     var sources=[String:URL]()
-    var permission=false
-    var pendingTarget:[String:String]?
+    private var responses=[([String:String],()->Void)]()
+    private var handling=false
     init(_ app:FolioApp){host=app;super.init()}
     func start(){
-        if !testing {UNUserNotificationCenter.current().delegate=self}
-        if let target=pendingTarget {navigate(target);pendingTarget=nil}
-    }
-    func navigate(_ info:[String:String]){
-        if !host.ready{pendingTarget=info;return}
-        host.showMain()
-        host.web.callAsyncJavaScript("window.jumpTo(info.doc,info.block)",arguments:["info":info],in:nil,in:.page){_ in}
+        guard host.ready,!handling,!responses.isEmpty else{return}
+        handling=true
+        let (info,done)=responses.removeFirst()
+        let action=info["action"] ?? "open"
+        if action=="open"{host.showMain()}
+        host.web.callAsyncJavaScript("return await window.folioAlertAction(info)",arguments:["info":info],in:nil,in:.page){ [self] result in
+            if case .failure = result {host.showMain()}
+            done()
+            handling=false
+            start()
+        }
     }
     func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler done:@escaping (UNNotificationPresentationOptions)->Void){done([.banner,.sound])}
     func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler done:@escaping ()->Void){
-        if let info=response.notification.request.content.userInfo as? [String:String]{DispatchQueue.main.async{self.navigate(info)}}
-        done()
-    }
-    func syncAlerts(_ list:[Fields],_ reply:@escaping Response){
-        if testing{reply(list.count,nil);return}
-        let center=UNUserNotificationCenter.current()
-        alerts+=1
-        let rev=alerts
-        center.getPendingNotificationRequests{ pending in
-            DispatchQueue.main.async { [self] in
-                if rev != alerts{reply(0,nil);return}
-                let previous=pending.map{$0.identifier}.filter{$0.hasPrefix("task-")}
-                center.removePendingNotificationRequests(withIdentifiers:previous)
-                let upcoming=list.compactMap{ row -> UNNotificationRequest? in
-                    guard let when=row["when"] as? Double,let id=row["doc"] as? String,let bid=row["block"] as? String,
-                          let title=row["text"] as? String,when/1000>Date().timeIntervalSince1970 else{return nil}
-                    let body=UNMutableNotificationContent()
-                    body.title="折页 · 提醒";body.body=title;body.sound = .default
-                    body.userInfo=["doc":id,"block":bid]
-                    let parts=Calendar.current.dateComponents([.year,.month,.day,.hour,.minute,.second],from:Date(timeIntervalSince1970:when/1000))
-                    return UNNotificationRequest(identifier:"task-"+id+"-"+bid,content:body,trigger:UNCalendarNotificationTrigger(dateMatching:parts,repeats:false))
-                }
-                guard !upcoming.isEmpty else{reply(0,nil);return}
-                let group=DispatchGroup()
-                var failure:String?
-                for request in upcoming.prefix(60){
-                    group.enter()
-                    center.add(request){ problem in
-                        DispatchQueue.main.async{if let e=problem{failure=e.localizedDescription};group.leave()}
-                    }
-                }
-                group.notify(queue:.main){
-                    if let error=failure{reply(nil,error)}else{reply(min(60,upcoming.count),nil)}
-                }
-            }
+        guard var info=response.notification.request.content.userInfo as? [String:String],
+              response.actionIdentifier != UNNotificationDismissActionIdentifier else{done();return}
+        let action=response.actionIdentifier
+        info["action"]=["later","complete","resolve"].contains(action) ? action:"open"
+        let payload=info
+        DispatchQueue.main.async {
+            self.responses.append((payload,done))
+            self.start()
         }
+    }
+    var preferences:Fields {
+        let prefs=host.localPrefs
+        return ["connected":prefs.bool(forKey:"calendarConnected"),
+                "minutes":prefs.object(forKey:"calendarMinutes") as? Int ?? 5,
+                "dueTime":prefs.string(forKey:"dueTime") ?? "09:00",
+                "dueLog":notices.dueLog]
+    }
+    func install(){
+        guard !testing else{return}
+        let center=UNUserNotificationCenter.current()
+        center.delegate=self
+        let later=UNNotificationAction(identifier:"later",title:"10 分钟后提醒",options:[])
+        let complete=UNNotificationAction(identifier:"complete",title:"完成待办",options:[.authenticationRequired])
+        let resolve=UNNotificationAction(identifier:"resolve",title:"标为已解决",options:[.authenticationRequired])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier:"folio.task",actions:[later,complete],intentIdentifiers:[],options:[]),
+            UNNotificationCategory(identifier:"folio.reminder",actions:[later,resolve],intentIdentifiers:[],options:[])
+        ])
+        NotificationCenter.default.addObserver(self,selector:#selector(storeChanged),name:.EKEventStoreChanged,object:calendar)
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wokeUp),name:NSWorkspace.didWakeNotification,object:nil)
+    }
+    @objc func storeChanged(_ notification:Notification){
+        guard host.ready,host.localPrefs.bool(forKey:"calendarConnected") else{return}
+        host.web.evaluateJavaScript("window.folioCalendarChanged?.()")
+    }
+    @objc func wokeUp(_ notification:Notification){resume()}
+    func resume(){
+        if host.ready {host.web.evaluateJavaScript("window.folioResume?.()")}
+    }
+    private var hasCalendarAccess:Bool {
+        let state=EKEventStore.authorizationStatus(for:.event)
+        if #available(macOS 14.0,*){return state == .fullAccess}
+        return state == .authorized
     }
     func calendarSources(_ args:Fields,_ reply:@escaping Response){
         if let ids=args["selected"] as? [String], !ids.isEmpty{
@@ -80,14 +93,21 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
                 if selected?.isEmpty == true {reply([Fields](),nil);return}
                 let query=calendar.predicateForEvents(withStart:Date(timeIntervalSince1970:from/1000),end:Date(timeIntervalSince1970:to/1000),calendars:selected)
                 let rows=calendar.events(matching:query).sorted{$0.startDate<$1.startDate}.map{ ev -> Fields in
-                    ["id":ev.calendarItemIdentifier+"-"+String(Int(ev.startDate.timeIntervalSince1970)),"title":ev.title ?? "无标题事件","start":ev.startDate.timeIntervalSince1970*1000,"end":ev.endDate.timeIntervalSince1970*1000,"allDay":ev.isAllDay,"place":ev.location ?? ""]
+                    let item=ev.calendarItemIdentifier
+                    let recurring=ev.isDetached || ev.hasRecurrenceRules
+                    let occurrence=Int((ev.occurrenceDate ?? ev.startDate).timeIntervalSince1970)
+                    let suffix=recurring ? "#\(occurrence)":""
+                    let stable="event:\(item.utf8.count):\(item)"+suffix
+                    let external=ev.calendarItemExternalIdentifier.map{"\($0.utf8.count):\($0)"+suffix} ?? ""
+                    return ["id":stable,"legacy":item+"-"+String(Int(ev.startDate.timeIntervalSince1970)),"item":item,"external":external,"recurring":recurring,"original":item+"-"+String(occurrence),"title":ev.title ?? "无标题事件","start":ev.startDate.timeIntervalSince1970*1000,"end":ev.endDate.timeIntervalSince1970*1000,"allDay":ev.isAllDay,"place":ev.location ?? ""]
                 }
                 reply(rows,nil)
             }
         }
         if testing{
+            testReads+=1
             let offset:Double=to-from<90000000 ? 36000000:122400000
-            let rows=[["title":"项目例会","id":"event-01","start":from+offset,"end":from+offset+3600000,"place":"会议室","allDay":false] as Fields,
+            let rows=[["title":testGeneration==0 ? "项目例会":"项目例会 · "+String(testGeneration),"id":"event-01","start":from+offset,"end":from+offset+3600000,"place":"会议室","allDay":false] as Fields,
                    ["title":"跨天日程","id":"event-02","start":from+5*86400000,"end":from+7*86400000,"place":"","allDay":true] as Fields]
             reply(rows.filter{ row in
                 let source=(row["id"] as? String)=="event-01" ? "work":"home"
@@ -95,6 +115,8 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
             },nil)
             return
         }
+        if hasCalendarAccess{fetch(true,nil);return}
+        guard args["interactive"] as? Bool == true else{reply(nil,"日历访问权限已关闭，请重新连接 Apple 日历");return}
         if #available(macOS 14.0,*){calendar.requestFullAccessToEvents(completion:fetch)}
         else{calendar.requestAccess(to:.event,completion:fetch)}
     }
@@ -221,12 +243,35 @@ final class Extras:NSObject,UNUserNotificationCenterDelegate {
         case "endImport":sources.removeAll();reply(true,nil)
         case "calendarSources":calendarSources(args,reply)
         case "events":events(args,reply)
-        case "askAlerts":
-            if testing{reply(true,nil);return}
-            UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){ok,err in
-                DispatchQueue.main.async{reply(ok,err?.localizedDescription)}
-            }
-        case "alerts":syncAlerts(args["rows"] as? [Fields] ?? [],reply)
+        case "calendarPrefs":
+            if let value=args["connected"] as? Bool {host.localPrefs.set(value,forKey:"calendarConnected")}
+            if let minutes=args["minutes"] as? Int,[0,1,5,15,30].contains(minutes){host.localPrefs.set(minutes,forKey:"calendarMinutes")}
+            reply(preferences,nil)
+        case "setDueTime":
+            guard raw.isEmpty || raw.range(of:"^([01][0-9]|2[0-3]):[0-5][0-9]$",options:.regularExpression) != nil else{throw StorageError("无效的提醒时间")}
+            host.localPrefs.set(raw,forKey:"dueTime")
+            reply(preferences,nil)
+        case "askAlerts":notices.authorize(reply)
+        case "notificationSettings":notices.settings{reply($0,nil)}
+        case "testNotification":notices.testNotification(reply)
+        case "notificationPanel":
+            if !testing,let link=URL(string:"x-apple.systempreferences:com.apple.Notifications-Settings.extension"){
+                reply(NSWorkspace.shared.open(link),nil)
+            }else{reply(false,nil)}
+        case "alerts":notices.replace(args["rows"] as? [Fields] ?? [],reply)
+        case "testAlerts" where testing:
+            if ["denied","allowed","new"].contains(raw){notices.simulatedPermission=raw}
+            reply(notices.testRows(),nil)
+        case "testConflict" where testing:
+            guard raw.range(of:"^[A-Za-z0-9_-]+$",options:.regularExpression) != nil else{throw StorageError("ID")}
+            let url=folder.dir.appendingPathComponent("documents/"+raw+".json")
+            var note=try Archive.check(Data(contentsOf:url))
+            note["title"]="另一台设备编辑"
+            try Archive.wrap(note).write(to:url,options:.atomic)
+            reply(true,nil)
+        case "testCalendar" where testing:
+            if raw=="change"{testGeneration+=1}
+            reply(testReads,nil)
         case "clipboard":
             if testing{reply(#"{"url":"https://example.com/clip","text":"剪藏测试正文","title":"测试剪藏","images":[]}"#,nil);return}
             let text=NSPasteboard.general.string(forType:.string) ?? ""

@@ -59,6 +59,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
     private var verifyingReload = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        extra.install()
         setupMenu()
         installCapture()
         let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width:1350,height:900)
@@ -120,6 +121,9 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         if !window.isVisible { showMain() }
         return true
     }
+    func applicationDidBecomeActive(_ notification:Notification) {
+        if ready && !testing {extra.resume()}
+    }
     func applicationWillTerminate(_ notification:Notification){batch=nil}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
@@ -127,7 +131,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
         terminating = true
         flushPanes { [self] success in
         guard success else{terminating=false;sender.reply(toApplicationShouldTerminate:false);return}
-        web.callAsyncJavaScript("return await window.flushNotes()", arguments:[:], in:nil, in:.page) { [weak self] result in
+        web.callAsyncJavaScript("return await window.prepareQuit()", arguments:[:], in:nil, in:.page) { [weak self] result in
             if case .success(let ok) = result, ok as? Bool == true { sender.reply(toApplicationShouldTerminate:true); return }
             let alert = NSAlert()
             alert.messageText = "笔记还没有成功保存"
@@ -283,9 +287,13 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
             case "addFile","preview","saveFile","ocr","linkTitle":
                 try handleMedia(action,raw,obj["name"] as? String ?? "附件",source.window ?? window,reply:reply)
             case "hideMain": window.performClose(nil);reply(true,nil)
+            case "devicePrefs":reply(extra.preferences,nil)
+            case "calendarPrefs","setDueTime","testNotification","notificationSettings","notificationPanel","alerts":
+                guard source===web else{throw StorageError("请使用主窗口管理通知和日历")}
+                try extra.handle(action,raw,obj,reply)
             case "boot":
                 let state=try store.load()
-                reply(["raw":state.raw,"bootstrap":state.bootstrap],nil)
+                reply(["raw":state.raw,"bootstrap":state.bootstrap,"preferences":extra.preferences],nil)
             case "load": reply(try store.load().raw,nil)
             case "history": reply(try store.library.history(raw),nil)
             case "version": reply(try store.library.version(raw,obj["key"] as? String ?? ""),nil)
@@ -306,6 +314,17 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                 else if ready{portable.update(patch:replacing ? nil:raw)}
                 folderBackup.changed()
                 reply(portable.status,nil)
+            case "compareFolder","mergeFolder","recoveryDir":
+                guard source===web else{throw StorageError("请从主窗口处理文件夹冲突。")}
+                if action=="recoveryDir"{
+                    if !testing{NSWorkspace.shared.open(portable.recoveryDir)}
+                    reply(true,nil)
+                }else if action=="compareFolder"{reply(try portable.compareFolder(),nil)}
+                else {
+                    let result=try portable.mergeFolder(token:obj["token"] as? String ?? "",patch:raw)
+                    folderBackup.changed()
+                    reply(result,nil)
+                }
             case "folderStatus": reply(folderBackup.status,nil)
             case "stopBackup": folderBackup.disable();reply(folderBackup.status,nil)
             case "runBackup": folderBackup.run { reply($0,nil) }
@@ -445,6 +464,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                 if raw=="task"{
                     script="""
                     if(!window.activateCapture || !document.querySelector('#capture .switch')?.hidden)return false
+                    if(!document.querySelector('#dest option[value="@journal"]') || document.querySelector('#dueLabel').hidden)return false
                     const field=document.querySelector('#draft')
                     field.value='预约周五的用户访谈'
                     field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
@@ -490,7 +510,7 @@ final class FolioApp: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWit
                     case .failure(let error):reply(nil,error.localizedDescription)
                     }
                 }
-            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted","taskDetail","taskTree","taskBatch","taskImport","canvas12","code12","search12","sets12","rem12","daily13","diagram13","find13","tasks13","rules13"].contains(raw):
+            case "capture" where testing && ["studio","templates","versions","selection","quick","split","tabs","left","tags","sets","board","graph","settings","backups","settingsDark","tasks","reading","imported","calendar","navigation","calendarDark","planEmpty","planDates","planAlarm","planDark","tasksDark","tasksNarrow","calNarrow","tasksFew","plannerEmpty","plannerWeek","tasksCompleted","taskDetail","taskTree","taskBatch","taskImport","canvas12","code12","search12","sets12","rem12","daily13","diagram13","find13","tasks13","rules13","notices14","compare14"].contains(raw):
                 let target=raw=="quick"  ? quick?.view:raw=="split" ? split?.view:web
                 guard let target=target else {reply(false,nil);return}
                 target.takeSnapshot(with:nil){ image,_ in

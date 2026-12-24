@@ -174,7 +174,37 @@ import Foundation
         folder.update(patch:rawPatch)
         let other=try bytes("documents/a.json")
         precondition(!folder.problem.isEmpty && other==a)
+        let preview=try folder.compareFolder()
+        let changes=preview["changes"] as! [Fields]
+        precondition(changes.contains{$0["id"] as? String=="a" && $0["local"] as? Bool==true && $0["remote"] as? Bool==true})
+        let confirmed=try bytes("documents/a.json")
+        precondition(confirmed==a)
         try originalA.write(to:file("documents/a.json"))
+        do{
+            _=try folder.mergeFolder(token:preview["token"] as! String,patch:rawPatch)
+            fatalError("concurrent external modification accepted")
+        }catch{}
+        try a.write(to:file("documents/a.json"))
+        let retry=try folder.compareFolder()
+        try store.save(String(decoding:canonical(try change("a","又一次修改")),as:UTF8.self))
+        do{
+            _=try folder.mergeFolder(token:retry["token"] as! String,patch:rawPatch)
+            fatalError("concurrent local modification accepted")
+        }catch{}
+        try store.save(rawPatch)
+        let current=try folder.compareFolder()
+        let merged=try folder.mergeFolder(token:current["token"] as! String,patch:rawPatch)
+        precondition(merged["ready"] as? Bool==true)
+        let backups=try fm.contentsOfDirectory(at:folder.recoveryDir,includingPropertiesForKeys:nil)
+        precondition(backups.count==1)
+        for name in ["本机","文件夹"]{
+            let backup=try Archive.check(Data(contentsOf:backups[0].appendingPathComponent(name+".json")))
+            _=try Archive.validate(backup)
+            let w=try object(Data((backup["workspace"] as! String).utf8))
+            let n=(w["notes"] as! [Fields]).first{$0["id"] as? String=="a"}!
+            precondition((n["title"] as? String=="本机未同步")==(name=="本机"))
+        }
+        print("PASS compare without writing, stale previews on both sides rejected, two verified recovery archives")
         folder.update()
         let localA=try Archive.check(bytes("documents/a.json"))
         precondition(folder.problem.isEmpty && localA["title"] as? String=="本机未同步")

@@ -1,3 +1,4 @@
+import {calendarMode,setCalendar,watchCalendar} from './calendarRefresh'
 import type {Desk} from './main'
 import {plans} from './taskTree'
 import {openTaskPicker} from './taskPicker'
@@ -7,14 +8,13 @@ import {newJournal} from './design'
 import {trail,progress} from './taskTree'
 import {countTasks,info,label,planEditor,toggle,type Task} from './planner'
 
-type Meeting={id:string,title:string,start:number,end:number,place:string,allDay:boolean}
+type Meeting={id:string,item?:string,external?:string,legacy?:string,original?:string,title:string,start:number,end:number,place:string,allDay:boolean}
 const localDate=(key:string)=>new Date(key+'T12:00:00')
 const shortDate=(date:Date)=>(date.getMonth()+1)+'月'+date.getDate()+'日'
 const weekday=(date:Date)=>'星期'+'日一二三四五六'[date.getDay()]
 const clock=(ms:number)=>new Date(ms).toTimeString().slice(0,5)
 const control=(icon:Icon,id:string,title:string)=>`<button id="${id}" class="ib" title="${title}" aria-label="${title}">${i(icon,17)}</button>`
 let selected=dayKey()
-let connected=false
 export function selectDate(date:string){
   if(/^\d{4}-\d\d-\d\d$/.test(date)&&dayKey(localDate(date))===date)selected=date
 }
@@ -28,17 +28,58 @@ function journal(d:Desk,date:string){
   d.db.notes.unshift(value)
   return value
 }
+function meetingMatches(d:Desk,e:Meeting){
+  const notes=d.live().filter(n=>n.meeting)
+  const exact=notes.filter(n=>n.meeting===e.id||n.meeting===e.legacy||n.meeting===e.original)
+  if(exact.length)return exact
+  const external=notes.filter(n=>e.external&&n.eventInfo?.external===e.external)
+  if(external.length)return external
+  // Old IDs ended in the start timestamp. Never silently merge occurrences.
+  return e.item?notes.filter(n=>!n.eventInfo&&n.meeting!.startsWith(e.item+'-')&&/^\d+$/.test(n.meeting!.slice(e.item!.length+1))):[]
+}
 function openMeeting(d:Desk,event:Meeting){
-  const existing=d.live().find(n=>n.meeting===event.id)
-  if(existing)return d.go(existing.id)
   const date=dayKey(new Date(event.start))
-  const daily=journal(d,date)
   const time=event.allDay?'全天':clock(event.start)+' – '+clock(event.end)
-  const note={...fresh(event.title,'',doc(p([date,time,event.place].filter(Boolean).join(' · ')),p('会议记录'),p())),meeting:event.id,icon:'📅'}
-  daily.body.content!.push({type:'pageCard',attrs:{target:note.id,tint:'sky'}})
-  identify(daily.body)
-  d.persist(daily)
-  d.create('',note)
+  const details=[date,time,event.place].filter(Boolean).join(' · ')
+  const eventInfo={external:event.external,date,details,title:event.title}
+  function attach(existing?:Note,move=true){
+    const daily=move?journal(d,date):undefined
+    const note=existing||{...fresh(event.title,'',doc(p('会议记录'),p())),icon:'📅'}
+    if(daily){
+      note.parent=daily.id
+      note.folder=daily.folder
+      if(!daily.body.content!.some(b=>b.type==='pageCard'&&b.attrs?.target===note.id)){
+        daily.body.content!.push({type:'pageCard',attrs:{target:note.id,tint:'sky'}})
+        identify(daily.body)
+      }
+      d.persist(daily)
+    }
+    const changed=note.meeting!==event.id||JSON.stringify(note.eventInfo)!==JSON.stringify(eventInfo)
+    if(note.eventInfo&&note.title===note.eventInfo.title)note.title=event.title
+    note.meeting=event.id;note.eventInfo=eventInfo
+    if(!existing)return d.create(note.folder,note)
+    if(changed||daily)d.persist(note)
+    d.go(note.id)
+  }
+  function choose(n:Note){
+    const old=n.parent&&d.get(n.parent)
+    if(old&&old.date===date)return attach(n,false)
+    if(!n.parent&&(!n.eventInfo||n.eventInfo.date===date))return attach(n)
+    if(n.eventInfo?.date===date)return attach(n,false)
+    const panel=modal(`<h2>会议日期有变</h2><p>${esc(nameOf(n))} · ${esc(details)}</p><p>移到新日期会保留原日记中的链接，手写内容保持不变。</p>
+      <footer><button data-cmd="cancel">取消</button><button id="keepMeeting">保留原位置</button><button class="primary">移到 ${date}</button></footer>`,'arrange')
+    $('#keepMeeting',panel).onclick=()=>attach(n,false)
+    $('.primary',panel).onclick=()=>attach(n)
+  }
+  const matches=meetingMatches(d,event)
+  if(!matches.length)return attach()
+  const match=matches[0]
+  if(matches.length===1&&(match.meeting===event.id||match.meeting===event.legacy||match.meeting===event.original||event.external&&event.external===match.eventInfo?.external))return choose(match)
+  const panel=modal(`<h2>关联已有会议笔记</h2><p>无法唯一确认这场会议，请选择笔记或新建。</p>
+    <div class="results">${matches.map(n=>`<button class="result">${esc(nameOf(n))} · ${esc(n.eventInfo?.date||textOf(n.body).slice(0,32))}</button>`).join('')}</div>
+    <footer><button data-cmd="cancel">取消</button><button class="primary">新建会议笔记</button></footer>`,'arrange')
+  $$('.result',panel).forEach((b,j)=>b.onclick=()=>choose(matches[j]))
+  $('.primary',panel).onclick=()=>attach()
 }
 function eventTime(event:Meeting,date:string){
   if(event.allDay)return '全天'
@@ -64,7 +105,8 @@ export function showCalendar(d:Desk){
   const overview=$<HTMLDetailsElement>('.overview',root),recent=$('.recent-journals',root)
   const entries=new Map<string,Note>(),links=new Set<string>()
   const byDate=new Map<string,Task[]>(),meetings=new Map<string,Meeting[]>()
-  let waiting=false,error='',request=0,journals:Note[]=[],limit=6
+  let connected=calendarMode().connected,waiting=false,error='',request=0,journals:Note[]=[],limit=6
+  let snapshot='',lastRead='',loading=false
   function indexNotes(){
     const live=d.live()
     entries.clear();links.clear()
@@ -112,7 +154,7 @@ export function showCalendar(d:Desk){
     const changed=key.slice(0,7)!==selected.slice(0,7)
     selectDate(key)
     if(changed){
-      meetings.clear();error=''
+      meetings.clear();error='';snapshot='';lastRead=''
       if(connected||waiting)void readEvents()
       else{paintMonth();paintAgenda()}
     }else{
@@ -151,23 +193,45 @@ export function showCalendar(d:Desk){
   }
   function paintControls(){
     controls.innerHTML=`<button id="connect" ${waiting?'disabled':''}>${i(connected?'RotateCcw':'CalendarDays',16)}${waiting?'读取中…':connected?'刷新日历':'连接 Apple 日历'}</button>${connected?control('Settings2','calendarSources','选择日历来源')+control('X','hideEvents','停止显示 Apple 日程'):''}`
-    $('#connect',controls).onclick=readEvents
-    if(connected)$('#calendarSources',controls).onclick=()=>chooseSources(readEvents)
+    const minutes=calendarMode().minutes
+    const connect=$('#connect',controls)
+    if(connected)connect.title=(minutes?'每 '+minutes+' 分钟自动刷新':'仅手动刷新')+(lastRead?' · 上次更新 '+lastRead:'')
+    connect.onclick=()=>readEvents(true)
+    if(connected)$('#calendarSources',controls).onclick=()=>chooseSources(()=>{
+      if(!root.isConnected||!connected)return
+      meetings.clear();snapshot='';lastRead=''
+      void readEvents()
+    })
     if(connected)$('#hideEvents',controls).onclick=()=>{
-      request++;connected=false;meetings.clear();waiting=false
+      request++;connected=false;meetings.clear();waiting=false;loading=false;error='';snapshot='';lastRead=''
+      void setCalendar({connected:false})
       paintControls();paintMonth();paintAgenda()
     }
     $('.event-key',root).hidden=!connected
   }
-  async function readEvents(){
+  async function readEvents(interactive=false,background=false){
+    if(background&&(loading||drag||!connected||$('#exportProgress')))return
     const serial=++request
     const date=localDate(selected)
     const start=new Date(date.getFullYear(),date.getMonth(),1),end=new Date(date.getFullYear(),date.getMonth()+1,1)
-    waiting=true;error=''
-    paintControls();paintMonth();paintAgenda()
+    loading=true
+    let repaint=true
+    if(!background){
+      waiting=true;error=''
+      paintControls();paintMonth();paintAgenda()
+    }
     try{
-      const rows:Meeting[]=await native('events','',{start:start.getTime(),end:end.getTime()})
+      const rows:Meeting[]=await native('events','',{start:start.getTime(),end:end.getTime(),interactive})
       if(!root.isConnected||serial!==request)return
+      lastRead=clock(Date.now())
+      const next=JSON.stringify(rows)
+      if(background&&!error&&next===snapshot){
+        repaint=false
+        const connect=$('#connect',controls)
+        connect.title=connect.title.split(' · ')[0]+' · 上次更新 '+lastRead
+        return
+      }
+      error='';snapshot=next
       meetings.clear()
       for(const event of rows){
         // The end is exclusive. Step by calendar days so DST and midnight endings work.
@@ -181,15 +245,21 @@ export function showCalendar(d:Desk){
           cursor.setDate(cursor.getDate()+1)
         }
       }
-      connected=true
+      if(!connected){
+        connected=true
+        await setCalendar({connected:true})
+      }
     }catch(e){
       if(serial!==request||!root.isConnected)return
       error=e instanceof Error?e.message:String(e)
-      connected=false;meetings.clear()
+      if(error.includes('权限')||error.includes('允许折页')){
+        connected=false;meetings.clear();snapshot='';lastRead=''
+        await setCalendar({connected:false})
+      }else if(snapshot)error+=' · 显示上次结果'
     }finally{
       if(root.isConnected&&serial===request){
-        waiting=false
-        paintControls();paintMonth();paintAgenda()
+        waiting=false;loading=false
+        if(repaint){paintControls();paintMonth();paintAgenda()}
       }
     }
   }
@@ -302,7 +372,7 @@ export function showCalendar(d:Desk){
       ${planned.map((t,j)=>taskRow(t,j)).join('')||`<p class="cal-empty">${!connected&&!error?i('CircleCheckBig',31,1.45):''}当天没有安排任务</p>`}
       ${error?`<p class="cal-error">${esc(error)}</p>`:''}
       ${connected?`<div class="agenda-head"><h3>日程</h3></div>
-       ${events.map((e,j)=>`<button class="event-row" data-meeting="${j}"><span><small>${eventTime(e,selected)} ${esc(e.place)}</small><b>${esc(e.title)}</b></span><small>${links.has(e.id)?'打开笔记':'创建会议笔记'}${i('ChevronRight',13)}</small></button>`).join('')||`<p class="cal-empty">${waiting?'正在读取…':'当天没有日程'}</p>`}`:''}`
+       ${events.map((e,j)=>`<button class="event-row" data-meeting="${j}"><span><small>${eventTime(e,selected)} ${esc(e.place)}</small><b>${esc(e.title)}</b></span><small>${links.has(e.id)?'打开笔记':meetingMatches(d,e).length?'关联笔记':'创建会议笔记'}${i('ChevronRight',13)}</small></button>`).join('')||`<p class="cal-empty">${waiting?'正在读取…':'当天没有日程'}</p>`}`:''}`
     $('#openJournal',agenda).onclick=()=>d.daily(selected)
     $('#addDayTask',agenda).onclick=()=>{
       const key=selected
@@ -327,7 +397,7 @@ export function showCalendar(d:Desk){
     $$('[data-check]',agenda).forEach((b,j)=>b.onchange=()=>{const task=planned[j];toggle(task);save(task.n)})
     $$('[data-arrange]',agenda).forEach((b,j)=>b.onclick=()=>{
       const task=planned[j]
-      planEditor(task.block,plan=>{task.block.attrs={...task.block.attrs,plan};save(task.n)})
+      planEditor(task.n.id,task.block,plan=>{task.block.attrs={...task.block.attrs,plan};save(task.n)})
     })
     $$('[data-meeting]',agenda).forEach((b,j)=>b.onclick=()=>openMeeting(d,events[j]))
   }
@@ -341,29 +411,48 @@ export function showCalendar(d:Desk){
     </div>`
   }
   indexNotes();indexTasks()
+  watchCalendar(root,()=>readEvents(false,true))
   if(connected)void readEvents()
   else{paintControls();paintMonth();paintAgenda()}
 }
 
 async function chooseSources(refresh:()=>void){
   const sources:{id:string,title:string,selected:boolean}[]=await native('calendarSources')
-  const panel=modal(`<h2>显示日历</h2><div class="cal-sources">${sources.map(v=>`<label><input type="checkbox" ${v.selected?'checked':''}>${esc(v.title)}</label>`).join('')}</div><p>选择保存在此 Mac 上，同时用于每日笔记。</p>
+  const panel=modal(`<h2>Apple 日历</h2><label>自动刷新<select id="refreshEvery" aria-label="自动刷新">${[1,5,15,30,0].map(m=>`<option value="${m}" ${m===calendarMode().minutes?'selected':''}>${m?'每 '+m+' 分钟':'仅手动刷新'}</option>`).join('')}</select></label>
+    <div class="cal-sources">${sources.map(v=>`<label><input type="checkbox" ${v.selected?'checked':''}>${esc(v.title)}</label>`).join('')}</div><p>选择保存在此 Mac 上，同时用于每日笔记。</p>
     <footer><button data-cmd="cancel">取消</button><button class="primary">应用</button></footer>`,'arrange')
   $('.primary',panel).onclick=async()=>{
     const selected=$$('input',panel).flatMap((el,i)=>(el as HTMLInputElement).checked?[sources[i].id]:[])
     if(!selected.length)return toast('请至少选择一个日历，或关闭日程显示')
     await native('calendarSources','',{selected,all:selected.length===sources.length})
+    await setCalendar({minutes:Number($<HTMLSelectElement>('#refreshEvery',panel).value)})
     dismiss();refresh()
   }
 }
 export async function dailyEvents(d:Desk,date:string,el:HTMLElement){
-  if(!connected)return
+  if(!calendarMode().connected||$('#exportProgress'))return
   const start=new Date(date+'T00:00:00'),end=new Date(start)
   end.setDate(end.getDate()+1)
-  try{
-    const events:Meeting[]=await native('events','',{start:+start,end:+end})
-    if(!el.isConnected||!connected)return
-    el.innerHTML=events.map(e=>`<button>${i('CalendarDays',15)}${eventTime(e,date)} <b class="cut">${esc(e.title)}</b><small>${d.live().some(n=>n.meeting===e.id)?'打开笔记':'创建会议笔记'}</small></button>`).join('')
-    $$('button',el).forEach((b,j)=>b.onclick=()=>openMeeting(d,events[j]))
-  }catch{el.textContent='暂时无法读取日程'}
+  let loading=false,snapshot=''
+  async function refresh(){
+    if(loading||!calendarMode().connected||!el.isConnected)return
+    loading=true
+    try{
+      const events:Meeting[]=await native('events','',{start:+start,end:+end})
+      if(!el.isConnected||!calendarMode().connected)return
+      const next=JSON.stringify(events)
+      if(next===snapshot)return
+      snapshot=next
+      const linked=new Set(d.live().map(n=>n.meeting))
+      el.innerHTML=events.map(e=>`<button>${i('CalendarDays',15)}${eventTime(e,date)} <b class="cut">${esc(e.title)}</b><small>${linked.has(e.id)?'打开笔记':meetingMatches(d,e).length?'关联笔记':'创建会议笔记'}</small></button>`).join('')
+      $$('button',el).forEach((b,j)=>b.onclick=()=>openMeeting(d,events[j]))
+    }catch(e){
+      if(!el.isConnected)return
+      snapshot=''
+      el.textContent='暂时无法读取日程，请在日历页检查连接'
+      if(String(e).includes('权限'))await setCalendar({connected:false})
+    }finally{loading=false}
+  }
+  watchCalendar(el,refresh)
+  await refresh()
 }

@@ -375,7 +375,7 @@ export function taskView(d:Desk,mode?:Tab){
     ],true)
   }
   function schedule(t:Task){
-    planEditor(t.block,plan=>{t.block.attrs={...t.block.attrs,plan};save([t])})
+    planEditor(t.n.id,t.block,plan=>{t.block.attrs={...t.block.attrs,plan};save([t])})
   }
   const rowAt=(target:EventTarget|null)=>(target as Element).closest<HTMLElement>('[data-row]')
   const item=(node:HTMLElement)=>rows[Number(node.dataset.row)].t

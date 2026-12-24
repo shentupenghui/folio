@@ -2,6 +2,7 @@ import {Editor,Node,type JSONContent} from '@tiptap/core'
 import {DateMention} from './dates'
 import StarterKit from '@tiptap/starter-kit'
 import {TaskList,TaskItem} from '@tiptap/extension-list'
+import {numberFormat,sortColumn} from './tableTools'
 import {TableKit} from '@tiptap/extension-table'
 import Highlight from '@tiptap/extension-highlight'
 import {Attachment,SiteCard,picture,inspectImage,webForm,attach,loadFiles,cardData,safeURL} from './media'
@@ -124,7 +125,7 @@ export function createEditor(note:Note,host:Host){
     extensions:[
     DateMention,StarterKit.configure({link:{openOnClick:false,defaultProtocol:'https'},heading:{levels:[1,2,3]}}),
       CodePanel,Calculations,inlineMath,formula,Whiteboard,Diagram,
-      TaskList,TaskItem.configure({nested:true}),TableKit.configure({table:{resizable:false}}),
+      TaskList,TaskItem.configure({nested:true}),TableKit.configure({table:{resizable:true,cellMinWidth:56}}),
       ...groupTypes,schedule,PDFRef,Highlight.configure({multicolor:true}),picture.configure({allowBase64:true}),Attachment.configure({openPDF}),SiteCard,card,internal,Markdown,
       Placeholder.configure({placeholder:({node})=>node.type.name==='paragraph'?'输入文字，或按 / 插入内容块':'',showOnlyCurrent:true,includeChildren:false})
     ],
@@ -158,6 +159,12 @@ export function createEditor(note:Note,host:Host){
       handleKeyDown(_view,e){
         if(e.isComposing || e.keyCode===229)return false
         const {empty,$from}=ed.state.selection
+        if(e.metaKey&&e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='j'&&ed.isEditable){
+          format('planText');return true
+        }
+        if(empty&&e.key===' '&&$from.parent.type.name==='paragraph'&&$from.parentOffset===1&&$from.parent.textContent==='x'&&!ed.isActive('taskItem')&&ed.isEditable){
+          ed.chain().deleteRange({from:$from.pos-1,to:$from.pos}).toggleTaskList().run();return true
+        }
         if(empty&&e.key==='['&&!ed.isActive('codeBlock')&&$from.parent.textBetween(0,$from.parentOffset,undefined,' ').endsWith('[')){
           const pos=$from.pos
           host.choose(n=>ed.chain().focus().insertContentAt({from:pos-1,to:pos},{type:'noteLink',attrs:{target:n.id}}).run())
@@ -231,6 +238,18 @@ export function createEditor(note:Note,host:Host){
     const tint=['sky','mint','peach'][ed.getJSON().content!.filter(c=>c.type==='pageCard').length%3]
     ed.chain().focus().insertContent({type:'pageCard',attrs:{target:n.id,tint}}).run()
   }
+  // Resolve each selected paragraph to the nearest task, never its ancestors.
+  function selectedTasks(){
+    const {from,to}=ed.state.selection,positions=new Set<number>()
+    ed.state.doc.nodesBetween(from,to,(node,pos)=>{
+      if(!node.isTextblock)return
+      const p=ed.state.doc.resolve(pos+1)
+      for(let i=p.depth;i>0;i--)if(p.node(i).type.name==='taskItem'){
+        positions.add(p.before(i));break
+      }
+    })
+    return [...positions]
+  }
   function format(key:string) {
     if(ed.isDestroyed)return
     const c=ed.chain().focus()
@@ -253,6 +272,25 @@ export function createEditor(note:Note,host:Host){
       case 'blocklink':return blockPicker(host.notes(),(n,id)=>insertMedia({type:'noteLink',attrs:{target:n.id,block:id}}))
       case 'bullet':return c.toggleBulletList().run()
       case 'number':return c.toggleOrderedList().run()
+      case 'checkBatch':case 'uncheckBatch':{
+        const tr=ed.state.tr,done=key==='checkBatch'
+        for(const pos of selectedTasks()){
+          if(!!tr.doc.nodeAt(pos)?.attrs.checked!==done)tr.setNodeAttribute(pos,'checked',done)
+        }
+        if(tr.steps.length)ed.view.dispatch(tr)
+        return
+      }
+      case 'planText':{
+        if(!selectedTasks().length&&!ed.commands.toggleTaskList())return
+        const pos=selectedTasks()[0]
+        if(pos===undefined)return
+        const task=ed.state.doc.nodeAt(pos)!
+        planEditor(note.id,task.toJSON(),plan=>{
+          if(ed.isDestroyed||ed.state.doc.nodeAt(pos)!==task)return toast('内容已变化，请重新选择')
+          ed.view.dispatch(ed.state.tr.setNodeAttribute(pos,'plan',plan))
+        })
+        return
+      }
       case 'task':return c.toggleTaskList().run()
       case 'quote':return c.toggleBlockquote().run()
       case 'codeblock':return c.toggleCodeBlock().run()
@@ -279,6 +317,8 @@ export function createEditor(note:Note,host:Host){
     const a=ed.view.coordsAtPos(from),b=ed.view.coordsAtPos(to)
     if(a.top<52||a.top>innerHeight)return
     const options:[string,Icon,string][]=[['bold','Bold','加粗'],['italic','Italic','斜体'],['underline','Underline','下划线'],['strike','Strikethrough','删除线'],['code','Code','行内代码'],['highlight','Highlighter','高亮'],['link','Link2','链接']]
+    if(selectedTasks().length)options.push(['checkBatch','CheckCheck','完成所选待办'],['uncheckBatch','Circle','取消勾选'])
+    else if(!ed.isActive('codeBlock'))options.push(['planText','CalendarCheck','转为待办并安排  ⇧⌘J'])
     tools.innerHTML=options.map(([key,icon,name])=>btn(icon,'fmt-'+key,name,16,ed.isActive(key)?'active':'')).join('')+btn('Palette','colors','文字颜色与高亮',17)
     tools.hidden=false
     tools.style.top=(a.top>104?a.top-49:b.bottom+9)+'px'
@@ -330,7 +370,7 @@ export function createEditor(note:Note,host:Host){
     if(task&&ed.isEditable){
       e.preventDefault()
       const pos=ed.view.posAtDOM(task,0)-1,node=ed.state.doc.nodeAt(pos)
-      if(node?.type.name==='taskItem')planEditor(node.toJSON(),a=>{
+      if(node?.type.name==='taskItem')planEditor(note.id,node.toJSON(),a=>{
         if(!ed.isDestroyed&&ed.state.doc.nodeAt(pos)?.attrs.bid===node.attrs.bid)ed.view.dispatch(ed.state.tr.setNodeAttribute(pos,'plan',a))
       })
       return
@@ -349,6 +389,9 @@ export function createEditor(note:Note,host:Host){
           ed.view.dispatch(ed.state.tr.insertText(s.startsWith('=')?s:'='+s,p+1,p+node.nodeSize-3))
         },'=SUM(A2:A5) 或 =AVERAGE(B2:B6)','应用')
       }],
+      ['Hash','数字与货币格式…',()=>numberFormat(ed)],
+      ['ChevronUp','按此列升序',()=>sortColumn(ed,1)],
+      ['ChevronDown','按此列降序',()=>sortColumn(ed,-1)],null,
       ['Plus','下方添加行',()=>ed.chain().focus().addRowAfter().run()],
       ['Columns2','右侧添加列',()=>ed.chain().focus().addColumnAfter().run()],
       ['Minus','删除当前行',()=>ed.chain().focus().deleteRow().run()],

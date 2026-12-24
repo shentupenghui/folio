@@ -82,17 +82,36 @@ function calculate(table:Node){
     }catch(e){memo.set(id,e instanceof Error?e.message:'#错误');throw e}
     finally{stack.delete(id)}
   }
-  const result:{off:number,size:number,value:string,title:string}[]=[]
+  const result:{off:number,size:number,value:string,title:string,raw:string}[]=[]
   values.forEach((title,off)=>{
-    if(!title.startsWith('='))return
-    let value:string
-    try{value=String(Number(read(off).toPrecision(12)))}catch(e){value=e instanceof Error?e.message:'#错误'}
-    result.push({off,size:table.nodeAt(off)!.nodeSize,value,title})
+    const cell=table.nodeAt(off)!
+    const header=table.nodeAt(map.map[map.findCell(off).left])
+    const format=cell.attrs.numberFormat||(header?.type.name==='tableHeader'&&header.attrs.numberFormat)
+    const formula=title.startsWith('=')
+    if(!formula&&(!format||format==='plain'||!title||!Number.isFinite(Number(title))))return
+    let raw=title
+    if(formula)try{raw=String(Number(read(off).toPrecision(12)))}catch(e){raw=e instanceof Error?e.message:'#错误'}
+    const number=Number(raw)
+    const value=Number.isFinite(number)&&formats.has(format)?formats.get(format)!.format(number):raw
+    result.push({off,size:cell.nodeSize,value,title,raw})
   })
   return result
 }
 const cache=new WeakMap<Node,ReturnType<typeof calculate>>()
+const precision={minimumFractionDigits:2,maximumFractionDigits:2}
+const formats=new Map([
+  ['number',new Intl.NumberFormat('zh-CN',precision)],
+  ['cny',new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY',...precision})],
+  ['usd',new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',...precision})],
+  ['percent',new Intl.NumberFormat('zh-CN',{style:'percent',...precision})]
+])
+export function resultsFor(node:Node){
+  const result=cache.get(node)??calculate(node)
+  cache.set(node,result)
+  return result
+}
 export const Calculations=Extension.create({
+  addGlobalAttributes(){return [{types:['tableCell','tableHeader'],attributes:{numberFormat:{default:null,rendered:false}}}]},
   name:'calculations',
   addProseMirrorPlugins(){
     return [new Plugin({props:{decorations({doc,selection}){
@@ -100,7 +119,7 @@ export const Calculations=Extension.create({
       doc.descendants((node,pos)=>{
         if(node.isTextblock)return false
         if(node.type.name!=='table')return
-        const results=cache.get(node)??calculate(node);cache.set(node,results)
+        const results=resultsFor(node)
         for(const {off,size,value,title} of results){
           const p=pos+1+off,edit=selection.from>p&&selection.from<p+size
           decorations.push(Decoration.node(p,p+size,{'data-calc-result':value,title,class:edit?'calc-edit':'calc-value'}))

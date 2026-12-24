@@ -7,7 +7,7 @@ import {$,$$,esc,i,btn,native,modal,toast,dismiss,confirmAction,fail} from './ui
 import {picture} from './media'
 import {dayKey,fresh,parseSpace,identify,p,uid,nameOf,visit,type Note,type Workspace} from './model'
 import type {Desk} from './main'
-export type FolderStatus={ready:boolean,problem:string,folder:string,displayPath:string,count:number,documents:number,trashed:number}
+export type FolderStatus={ready:boolean,recovery?:boolean,problem:string,folder:string,displayPath:string,count:number,documents:number,trashed:number}
 
 async function ready(d:Desk){
   if(!await native('flushPanes')||!await d.flushNotes())throw Error('还有改动未保存，请先重试保存。')

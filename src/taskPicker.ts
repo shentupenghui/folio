@@ -1,3 +1,4 @@
+import {alertAt,needsDuePermission,dueTime,requestDueAlerts} from './dueReminder'
 import {dayKey} from './model'
 import {repeatText,type Plan} from './taskTree'
 import {$,$$,btn,dismiss,esc,i,modal,native} from './ui'
@@ -24,7 +25,7 @@ function dateControl(field:Field){
   </div>`
 }
 
-export function openTaskPicker(title:string,original:Plan,plans:Record<string,string>,update:(plan:Plan)=>void,nested=false){
+export function openTaskPicker(title:string,original:Plan,plans:Record<string,string>,update:(plan:Plan)=>void,nested=false,notificationKey?:string){
   let draft={...original}
   let field:Field=original.due&&!original.day?'due':'day'
   let cursor=draft[field]||dayKey()
@@ -44,7 +45,7 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
           <button data-delay="20">20 分钟后</button><button data-delay="60">1 小时后</button>
           <button data-morning></button>
           <div class="pick-time"><input type="datetime-local" aria-label="自定义提醒时间" required><button data-set>设定</button></div>
-          <button data-forget>移除提醒</button>
+          <button data-automatic>按截止日提醒</button><button data-forget>移除提醒</button>
           <div class="pick-warning" role="alert"></div>
         </div>
       </div>
@@ -118,8 +119,9 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
     }
     $('label.pick-row span',el).textContent=repeatText(draft)
     repeat.parentElement!.classList.toggle('configured',repeat.value!=='none')
-    const when=draft.alert
-    $('span',alarm).textContent=when?describe(when.slice(0,10))+' '+when.slice(11,16):'未设置'
+    const when=alertAt(draft,notificationKey)
+    const soon=needsDuePermission(draft,original)&&Date.parse(alertAt(draft))<=Date.now()
+    $('span',alarm).textContent=soon?'约 1 分钟后':when?(draft.alert?describe(when.slice(0,10)):'截止日')+' '+when.slice(11,16):draft.quiet?'不提醒':'未设置'
     alarm.classList.toggle('configured',!!when)
     reset.disabled=!hasPlan()
     warning.textContent=invalidRange()?'截止日期不能早于计划日期':''
@@ -162,7 +164,10 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
     const shortcut=$('[data-morning]',options)
     shortcut.dataset.morning=morning+'T09:00'
     shortcut.textContent=(morning===move(today,1)?'明天':draft.day?'计划日':'截止日')+'上午 9:00'
-    $('[data-forget]',options).hidden=!draft.alert
+    const auto=$('[data-automatic]',options)
+    auto.hidden=!(draft.due&&dueTime()&&(draft.quiet||draft.alert))
+    auto.textContent='按截止日 '+dueTime()+' 提醒'
+    $('[data-forget]',options).hidden=!alertAt(draft)
     time.value=draft.alert||(planned&&planned>today?shortcut.dataset.morning:localTime(minutesFromNow(60)))
   }
   function setAlarm(value:string){
@@ -170,6 +175,8 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
       $('.pick-warning',options).textContent='请选择未来的时间'
       return
     }
+    if(value)delete draft.quiet
+    else draft.quiet=true
     draft.alert=value
     showAlarm(false)
     render()
@@ -225,6 +232,10 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
     else if(data.delay)setAlarm(localTime(minutesFromNow(Number(data.delay))))
     else if(data.morning)setAlarm(data.morning)
     else if(data.set!==undefined&&time.reportValidity())setAlarm(time.value)
+    else if(data.automatic!==undefined){
+      draft.quiet=false;delete draft.alert
+      showAlarm(false);render();alarm.focus()
+    }
     else if(data.forget!==undefined)setAlarm('')
     else if(target===reset){
       draft={};field='day';cursor=dayKey();months=false
@@ -260,8 +271,10 @@ export function openTaskPicker(title:string,original:Plan,plans:Record<string,st
       }finally{el.inert=false}
       if(!el.isConnected)return
     }
+    const request=needsDuePermission(next,original)
     dismiss()
     update(hasPlan()?next:{})
+    if(request)requestDueAlerts()
   }
   render()
   $('[data-field='+field+']',el).focus()

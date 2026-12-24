@@ -1,5 +1,6 @@
 import {Editor,Node,type JSONContent as Block} from '@tiptap/core'
 import {resolveBlock} from './transfers'
+import {alertAt,dueKey} from './dueReminder'
 import {DateMention} from './dates'
 import StarterKit from '@tiptap/starter-kit'
 import Highlight from '@tiptap/extension-highlight'
@@ -139,7 +140,7 @@ export function taskDetail(d:Desk,t:Task,save:()=>void){
   const media=$('.task-media',el)
   function refresh(){
     const a=info(draft),r=a.repeat
-    $('span',schedule).textContent=[a.day&&'计划 '+a.day,a.due&&'截止 '+a.due,a.alert?.replace('T',' '),r&&repeatText(a)].filter(Boolean).join(' · ')||'日期、提醒与重复'
+    $('span',schedule).textContent=[a.day&&'计划 '+a.day,a.due&&'截止 '+a.due,alertAt(a,dueKey(t.n.id,draft.attrs?.bid)).replace('T',' '),r&&repeatText(a)].filter(Boolean).join(' · ')||'日期、提醒与重复'
     pin.setAttribute('aria-pressed',String(!!meta(draft).pin))
     media.innerHTML=preview(draft,true)
     const children=taskIndex([note])[0].children
@@ -151,7 +152,7 @@ export function taskDetail(d:Desk,t:Task,save:()=>void){
   pin.onclick=()=>{setMeta(draft,{pin:!meta(draft).pin});refresh()}
   schedule.onclick=()=>openTaskPicker(textOf(title.read())||label(draft),info(draft),plans,plan=>{
     draft.attrs={...draft.attrs,plan};refresh()
-  },true)
+  },true,dueKey(t.n.id,draft.attrs?.bid))
   $('[data-attach]',el).onclick=()=>attach(nodes=>{if(el.isConnected){body.push(...nodes);refresh()}})
   media.onclick=e=>{
     const b=(e.target as Element).closest<HTMLElement>('[data-media]')

@@ -56,10 +56,16 @@ export function quoteOf(n:Note,id:string){
   const b=getBlock(n,id)
   return b?(textOf(b).trim()||b.attrs?.label||'内容块'):'已移除的内容块'
 }
-export function blockPicker(notes:Note[],done:(n:Note,bid:string)=>void){
-  const panel=modal(`<div class="query">${i('Link')}<input placeholder="搜索段落、清单或文档名"><kbd>esc</kbd></div><div class="results"></div>`,'searchbox')
+export function blockPicker(notes:Note[],done:(n:Note,bid:string)=>void,nested=false,deep=false){
+  const panel=modal(`<div class="query">${i('Link')}<input placeholder="搜索段落、清单或文档名"><kbd>esc</kbd></div><div class="results"></div>`,'searchbox',nested)
   const f=$<HTMLInputElement>('input',panel),out=$('.results',panel)
-  const rows=notes.flatMap(n=>(n.body.content||[]).filter(b=>b.attrs?.bid).map(b=>({n,id:b.attrs!.bid,s:textOf(b).trim()||b.attrs!.label||({image:'图片',horizontalRule:'分隔线',pageCard:'文档卡片'} as Record<string,string>)[b.type||'']}))).filter(r=>r.s)
+  const blocks=(n:Note)=>{
+    if(!deep)return n.body.content||[]
+    const entries:JSONContent[]=[]
+    visit(n.body,b=>{if(b.attrs?.bid&&!['doc','table','tableRow','tableCell','tableHeader','taskList','bulletList','orderedList'].includes(b.type!))entries.push(b)})
+    return entries
+  }
+  const rows=notes.flatMap(n=>blocks(n).filter(b=>b.attrs?.bid).map(b=>({n,id:b.attrs!.bid,s:textOf(b).trim()||b.attrs!.label||({image:'图片',horizontalRule:'分隔线',pageCard:'文档卡片'} as Record<string,string>)[b.type||'']}))).filter(r=>r.s)
   function update(){
     const data=rows.filter(r=>(r.s+' '+nameOf(r.n)).toLowerCase().includes(f.value.trim().toLowerCase()))
     out.innerHTML='<label>引用内容块 · '+data.length+'</label>'+data.map(({n,s})=>`<button class="result">${emoji(n.icon,18)}<div><b class="cut">${esc(s)}</b><small class="cut">${esc(nameOf(n))}</small></div>${i('CornerDownLeft',15)}</button>`).join('')

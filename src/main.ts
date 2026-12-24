@@ -9,9 +9,12 @@ import {branches,folderChain,folderPath,tagEditor,tags,matchesTag,getBlock} from
 import {assets} from './media'
 import {compose} from './remote'
 import {dayTasks} from './planner'
-import {scheduleAlerts,reminderCenter} from './reminders'
+import {loadDueTime,dueTime,requestDueAlerts} from './dueReminder'
+import {scheduleAlerts,reminderCenter,refreshPermission,alertAction} from './reminders'
 import {leaveTaskView,taskView} from './tasksPanel'
+import {initializeCalendar,calendarChanged,leaveCalendar} from './calendarRefresh'
 import {showCalendar,selectDate} from './calendar'
+import {compareFolder} from './conflicts'
 import {bulkImport,chooseFolder,backups,backupLabel,type FolderStatus} from './library'
 import {graph} from './insights'
 import {clip,markPdf,openPdf} from './clips'
@@ -179,6 +182,7 @@ function documentPage(n:Note){
   scroll.innerHTML=`<article><div id="cover"></div><div class="paper">
     <div id="custom"></div><div class="titleline"><button id="docicon" data-cmd="icon" aria-label="更换图标"></button><textarea spellcheck="false" id="title" rows="1" aria-label="标题" placeholder="无标题文档" maxlength="300"></textarea></div>
     <div class="meta">${i('Clock3',14)}<span id="modified">${elapsed(n.modified)}编辑</span><em></em><span id="count">${count(n.body)} 字</span><div id="tagstrip"></div></div>
+    ${n.eventInfo?`<div class="event-meta">${i('CalendarDays',15)}${esc(n.eventInfo.details)}</div>`:''}
     <div id="body"></div></div></article>`
   paintCover(n)
   paintTags(n)
@@ -251,6 +255,7 @@ function setMode(value:string){
   outline.hidden=true;modeApply();toolbar();resizeTitle()
 }
 function render(){
+  leaveCalendar()
   leaveTaskView()
   editor?.dispose();editor=undefined
   closePop();closeDialogs()
@@ -317,7 +322,7 @@ function noteMenu(n:Note,anchor:Anchor,right=false){
     ] as Item[]:[]),
     ['FolderInput','移到文件夹',()=>menu(anchor,[...db.folders.map(f=>['Folder',folderPath(db,f.id),()=>move(n,f.id),n.folder===f.id?'✓':''] as Item),null,['Files','移到我的空间',()=>move(n,'')]],right)],
     ['Inbox',n.inbox?'移出收件箱':'移至收件箱',()=>{delete n.taskInbox;n.inbox=!n.inbox;if(n.inbox){n.parent=undefined;n.folder=''}persist(n,false);render()}],
-    ['Copy','创建副本',()=>create(n.folder,{...structuredClone(n),id:crypto.randomUUID(),title:nameOf(n)+' 副本',star:false,date:undefined,meeting:undefined,parent:undefined})],
+    ['Copy','创建副本',()=>create(n.folder,{...structuredClone(n),id:crypto.randomUUID(),title:nameOf(n)+' 副本',star:false,date:undefined,meeting:undefined,eventInfo:undefined,parent:undefined})],
     null
   ]
   if(active)items.push(['BookOpen','存为文档模板',()=>saveTemplate(n,db,persist)],
@@ -539,10 +544,25 @@ window.addEventListener('resize',()=>{dragZones();resizeTitle()})
 window.addEventListener('blur',()=>{if(db)flushNotes()})
 window.addEventListener('unhandledrejection',e=>fail(e.reason))
 window.addEventListener('error',e=>{if(e.message){fail(e);native('error',e.message+' '+e.error?.stack)}})
-Object.assign(window,{doCommand:command,flushNotes})
+function syncSystemAlerts(){
+  if(!db)return
+  void scheduleAlerts(db,true)
+  refreshPermission()
+}
+window.addEventListener('folio-alert-permission',syncSystemAlerts)
+window.addEventListener('folio-due-change',()=>announce(new Set()))
+Object.assign(window,{doCommand:command,flushNotes,
+  folioResume:()=>{calendarChanged();syncSystemAlerts()},
+  prepareQuit:async()=>{
+    if(!await flushNotes())return false
+    await scheduleAlerts(db,true)
+    return true
+  }
+})
 async function boot(){
   try{
-    const {raw,bootstrap}=await native('boot')
+    const {raw,bootstrap,preferences}=await native('boot')
+    initializeCalendar(preferences);loadDueTime(preferences)
     db=raw?parseSpace(raw):sample()
     if(bootstrap){
       db.notes.forEach(n=>{identify(n.body);pending.add(n.id)})
@@ -672,9 +692,13 @@ function renderLocation(state:FolderStatus){
   row.innerHTML=`<div class="pref-row"><span>笔记文件夹</span>
     <button class="notes-path" title="${esc(hint)}" aria-label="${esc(hint)}">${i('Folder',15)}<span class="cut">${esc(path.slice(0,split))}</span><b class="cut">${esc(path.slice(split))}</b></button>
     <button class="pref-action" id="chooseNotes" aria-label="选择笔记文件夹">选择…</button></div>
+    <div class="pref-row"><button class="pref-action" id="compareFolder">比较文件夹更改…</button>${state.recovery?'<button class="pref-action" id="recoveryDir">查看合并前备份</button>':''}</div>
     ${state.problem?`<div class="pref-row"><small class="pref-error">${esc(state.problem)}</small><button class="pref-action" id="retryNotes">重试写入</button></div>`:''}`
   $('.notes-path',row).onclick=()=>native('revealFolder')
   $('#chooseNotes',row).onclick=()=>chooseFolder(desk)
+  $('#compareFolder',row).onclick=()=>compareFolder(desk)
+  const backups=$('#recoveryDir',row)
+  if(backups)backups.onclick=()=>native('recoveryDir')
   const retry=$('#retryNotes',row)
   if(retry)retry.onclick=async()=>{if(await flushNotes())folderStatus(await native('retryFolder'))}
 }
@@ -742,16 +766,17 @@ async function importFile(){
 async function exportNote(){
   const n=current()
   if(!n||!editor){toast('请先打开一篇文档');return}
-  const raw='# '+nameOf(n)+'\n\n'+editor.ed.getMarkdown()
+  const raw='# '+nameOf(n)+'\n\n'+(n.eventInfo?n.eventInfo.details+'\n\n':'')+editor.ed.getMarkdown()
   if(await native('export',raw,{name:nameOf(n)}))toast('已导出 Markdown')
 }
-async function replace(next:Workspace,adopt=false){
+async function replace(next:Workspace,adopt=false,merge?:{ids:Set<string>,token:string}){
   if(next.split&&!next.notes.some(n=>n.id===next.split&&!n.deleted))next.split=undefined
-  const state=await native('save',packet(next),{replacing:true,adopt})
+  const state=merge?await native('mergeFolder',packet(next,merge.ids),{token:merge.token}):await native('save',packet(next),{replacing:true,adopt})
   db=next;history.length=future.length=0;page='';prefs();go(db.last)
   folderStatus(state);scheduleAlerts(db)
   if(db.split)await pane(db.split,'split')
-  toast(adopt?'已切换笔记文件夹':'已恢复备份')
+  if(merge)toast(state.problem||'已合并，原版本可在设置中查看',!!state.problem)
+  else toast(adopt?'已切换笔记文件夹':'已恢复备份')
 }
 function makeFolder(parent=''){
   ask(parent?'新建子文件夹':'新建文件夹','',s=>{
@@ -845,13 +870,13 @@ function backlinks(n:Note){
   if(rows.length)$('.paper')?.insertAdjacentHTML('beforeend',`<div class="backlinks"><h3>${i('Link2',16)}链接到这里的文档</h3>${rows.join('')}</div>`)
 }
 function jump(id:string,bid?:string){
+  if(id==='@reminders')return reminderCenter(desk)
   if(bid){
     const loc=resolveBlock(db,id,bid)
     id=loc.target;bid=loc.block
     const n=get(id)
     if(!n||!getBlock(n,bid))return toast('引用的内容已移除，请检查废纸篓或文档历史',true)
   }
-  if(id==='@reminders')return reminderCenter(desk)
   if(!get(id))return toast('找不到文档',true)
   if(id!==page)go(id)
   else dismiss()
@@ -883,7 +908,7 @@ function splitEnded(){
 function announce(ids:Set<string>){
   const items=db.notes.filter(n=>ids.has(n.id))
   const erased=[...ids].filter(id=>!items.some(n=>n.id===id))
-  native('announce',JSON.stringify({items,erased,blockMoves:db.blockMoves,theme:document.documentElement.dataset.theme,font:db.font,wide:db.wide,size:db.size})).catch(fail)
+  native('announce',JSON.stringify({items,erased,blockMoves:db.blockMoves,dueTime:dueTime(),theme:document.documentElement.dataset.theme,font:db.font,wide:db.wide,size:db.size})).catch(fail)
 }
 async function owner(req:any){
   const json=JSON.stringify,theme=document.documentElement.dataset.theme
@@ -899,16 +924,21 @@ async function owner(req:any){
     if(req.kind==='split'&&get(req.id)){
       db.split=req.id;outline.hidden=true;prefs();persist();toolbar()
     }
-    return json({notes:live(),blockMoves:db.blockMoves,theme,font:db.font,wide:db.wide,size:db.size})
+    return json({notes:live(),blockMoves:db.blockMoves,dueTime:dueTime(),theme,font:db.font,wide:db.wide,size:db.size})
   }
   if(req.op==='pdf'){await openPdf(desk,req.id,req.src,req.name,req.page);return json({ok:true})}
   let n:Note
   if(req.op==='capture'){
     const c=req.capture
-    const old=c.mode==='append'?get(c.destination):c.mode==='daily'?live().find(it=>it.date===c.date):undefined
-    if(c.mode==='append'&&!old)return json({ok:false,error:'原文档已删除，请重新选择'})
+    const target=c.mode==='task'?c.taskTarget:''
+    const daily=c.mode==='daily'||target==='@journal'
+    const valid=(v:string)=>/^\d{4}-\d\d-\d\d$/.test(v)&&dayKey(new Date(v+'T12:00:00'))===v
+    if((daily&&!valid(c.date))||(c.due&&!valid(c.due)))return json({ok:false,error:'请检查日期'})
+    const old=daily?live().find(it=>it.date===c.date):target?get(target):c.mode==='append'?get(c.destination):undefined
+    if((c.mode==='append'||target&&!daily)&&!old)return json({ok:false,error:'原文档已删除，请重新选择'})
     if(c.mode==='note'&&c.destination&&!folder(c.destination))return json({ok:false,error:'该文件夹不存在'})
-    n=compose(c,old||(c.mode==='daily'?newJournal(db,c.date):undefined))
+    n=compose(c,old||(daily?newJournal(db,c.date):undefined))
+    if(c.mode==='task'&&c.due&&c.due>=dayKey()&&dueTime())requestDueAlerts()
     if(!old)db.notes.unshift(n)
   }else if(req.op==='commit'){
     const existing=get(req.id)
@@ -948,7 +978,7 @@ async function owner(req:any){
 }
 const desk={get page(){return page},previewPage(id:string){page=id;render()},get db(){return db},get ed(){return editor?.ed},get,live,current,tasks,section,go,daily,jump,flushNotes,persist,create,render,sidebar,folderStatus,replace}
 export type Desk=typeof desk
-Object.assign(window,{folioActions:receiveActions(desk),owner,splitEnded,jumpTo:jump,receiveClip:(text:string)=>clip(desk,text),openPdf:(...args:[string,string,string,number?])=>openPdf(desk,...args),
+Object.assign(window,{folioAlertAction:(info:Parameters<typeof alertAction>[1])=>alertAction(desk,info),folioActions:receiveActions(desk),owner,splitEnded,jumpTo:jump,receiveClip:(text:string)=>clip(desk,text),openPdf:(...args:[string,string,string,number?])=>openPdf(desk,...args),
   markPDF:(args:any)=>markPdf(desk,args)})
 const night=matchMedia('(prefers-color-scheme: dark)')
 night.addEventListener('change',()=>{if(db){prefs();announce(new Set())}})

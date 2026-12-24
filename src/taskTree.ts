@@ -1,7 +1,7 @@
 import type {JSONContent as Block} from '@tiptap/core'
 import {dayKey,doc,fresh,identify,nameOf,p,textOf,type Note} from './model'
 
-export type Plan={day?:string,due?:string,alert?:string,repeat?:string,spawned?:boolean,anchor?:number,interval?:number,unit?:string,weekday?:number}
+export type Plan={day?:string,due?:string,alert?:string,quiet?:boolean,deferred?:{at:string,alert?:string,quiet?:boolean},repeat?:string,spawned?:boolean,anchor?:number,interval?:number,unit?:string,weekday?:number}
 export type TaskMeta={tags?:string[],pin?:boolean,apple?:string,cancelled?:boolean,finishedAt?:number}
 export type Task={
   n:Note,block:Block,list:Block,container:Block,parent?:Task,children:Task[],key:string
@@ -12,7 +12,11 @@ export function repeatText(a:Plan){
   const unit=({day:'天',week:'周',month:'个月',year:'年'} as Record<string,string>)[a.unit||'day']
   return '每 '+(a.interval||1)+' '+unit+(a.unit==='week'&&a.weekday!=null?' · 周'+'日一二三四五六'[a.weekday]:'')
 }
-export const info=(b:Block):Plan=>b.attrs?.plan||{}
+export function info(b:Block):Plan{
+  const plan:Plan=b.attrs?.plan||{}
+  // Existing Apple imports still belong to Reminders unless opted in here.
+  return b.attrs?.todo?.apple&&plan.quiet===undefined&&!plan.alert?{...plan,quiet:true}:plan
+}
 export const meta=(b:Block):TaskMeta=>b.attrs?.todo||{}
 export const label=(b:Block)=>textOf(b.content?.[0]||b)||'无标题任务'
 // Single-purpose task documents created by 1.10 also belong here. Do not
